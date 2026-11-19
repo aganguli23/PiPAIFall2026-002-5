@@ -34,4 +34,4 @@ COOKIE_SECURE = os.environ.get("LOTWISE_COOKIE_SECURE", "0") == "1"
 BASE_PATH = os.environ.get("LOTWISE_BASE_PATH", "/lotwise")
 COOKIE_PATH = os.environ.get("LOTWISE_COOKIE_PATH", BASE_PATH or "/")
 TC_VERSION = "2026-11-draft1"
-APP_STAGE = os.environ.get("LOTWISE_STAGE", "skeleton")   # skeleton | draft1
+APP_STAGE = os.environ.get("LOTWISE_STAGE", "final_simple")

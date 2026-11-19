@@ -1,6 +1,4 @@
-"""SKELETON intake assistant: asks the next missing field and fills it from the reply with simple rules.
-The first full draft swaps this for a Claude Haiku 5.5 conversation (same inputs/outputs: session in, reply +
-updated fields out), plus voice on top."""
+"""Rule-based fallback intake (used only if the Claude API is unavailable). Same contract as intake_agent."""
 import re
 
 from . import intake_fields as F

@@ -11,6 +11,7 @@ export function ruleTrue(rule, f) {
   if (rule === "not_vacant") return f.is_vacant === false;
   if (rule === "development_site" || rule === "fundamental") return f.valuation_type === rule;
   if (RULE_USES[rule]) return f.valuation_type === "fundamental" && RULE_USES[rule].includes(f.use_case);
+  if (rule === "air_rights") return f.valuation_type === "development_site" && (f.sale_structures || []).includes("air_rights");
   return true;
 }
 export const isShown = (field, f) => !field.show || ruleTrue(field.show, f);

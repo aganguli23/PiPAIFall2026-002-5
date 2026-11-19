@@ -42,7 +42,8 @@ def health():
 
 @app.get("/api/voice/status")
 def voice_status():
-    return {"enabled": voice.enabled(), "stt": voice.STT_MODEL, "tts": voice.TTS_MODEL, "llm": INTAKE_MODEL}
+    return {"enabled": voice.enabled(), "stt": voice.STT_MODEL, "tts": voice.TTS_MODEL, "llm": INTAKE_MODEL,
+            "client": "RealtimeVoiceChat protocol (MIT)"}
 
 
 @app.websocket("/ws/voice")

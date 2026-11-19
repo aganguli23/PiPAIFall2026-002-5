@@ -1,11 +1,27 @@
 """Tiny Postgres helpers. Small pool so the e2-micro stays within max_connections."""
+import json
 from contextlib import contextmanager
+from datetime import date, datetime
+from decimal import Decimal
 
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 from psycopg_pool import ConnectionPool
 
 from .config import DATABASE_URL
+
+def _default(o):
+    if isinstance(o, (date, datetime)):
+        return o.isoformat()
+    if isinstance(o, Decimal):
+        return float(o)
+    return str(o)
+
+
+def J(obj) -> Jsonb:
+    """jsonb parameter that tolerates dates/decimals from query rows."""
+    return Jsonb(obj, dumps=lambda x: json.dumps(x, default=_default))
+
 
 pool = ConnectionPool(DATABASE_URL, min_size=1, max_size=4, kwargs={"row_factory": dict_row}, open=False)
 
@@ -38,4 +54,3 @@ def setting(key: str, default=None):
     return row["value"] if row else default
 
 
-J = Jsonb

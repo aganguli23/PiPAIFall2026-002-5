@@ -1,9 +1,9 @@
 // Fullscreen iMessage-style intake conversation. It opens first, before the form. The assistant (Claude Sonnet via
-// POST /message, or voice) asks the questions; each reply bubble is "typed" (typing dots, then the bubble) at a pace a
+// /message/stream, or voice) asks the questions; each reply bubble is "typed" (typing dots, then the bubble) at a pace a
 // little faster than a person types. The form behind the sheet unlocks after GATE messages from each side, when every
 // question is answered, or when the seller taps "Skip conversation".
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { api, label, num } from "../api.js";
+import { api, label, num, stream } from "../api.js";
 import { isShown } from "./FieldForm.jsx";
 import VoicePanel from "./VoicePanel.jsx";
 
@@ -67,7 +67,40 @@ function LotCard({ s }) {
   );
 }
 
-export default function ChatSheet({ sid, s, setS, schema, skip, autoVoice, unlocked, onUnlock, onClose }) {
+// Tap-to-answer buttons for the question the assistant just asked (select / yes-no / multi-select), plus "Not sure" and
+// "Skip" for optional fields. A tap is sent as a normal message, so the assistant reads it exactly like typing.
+const NICE = {
+  development_site: "Development site", fundamental: "Income property", fee: "Fee sale", ground_lease: "Ground lease",
+  air_rights: "Air rights sale", vacant_land: "Vacant land", parking_lot: "Parking lot", one_story_building: "One-story building",
+  occupied_building: "Occupied building", other: "Something else", multifamily: "Multifamily", office: "Office", retail: "Retail",
+  hotel: "Hotel", industrial: "Industrial", mixed_use: "Mixed use", community_facility: "Community facility", parking: "Parking",
+};
+const nice = (o) => NICE[o] || label(o).replace(/^./, (c) => c.toUpperCase());
+
+function QuickReplies({ asking, onPick }) {
+  const [picked, setPicked] = useState([]);
+  const { kind, options, optional, max } = asking;
+  const extra = optional ? ["Not sure", "Skip"] : [];
+  if (kind === "bool") {
+    return <div className="ims-chips">{["Yes", "No", ...extra].map((o) => <button key={o} onClick={() => onPick(o)}>{o}</button>)}</div>;
+  }
+  if (kind === "select") {
+    return <div className="ims-chips">{[...options.map(nice), ...extra].map((o) => <button key={o} onClick={() => onPick(o)}>{o}</button>)}</div>;
+  }
+  if (kind === "multiselect") {
+    const toggle = (o) => setPicked((p) => (p.includes(o) ? p.filter((x) => x !== o) : max && p.length >= max ? p : [...p, o]));
+    return (
+      <div className="ims-chips">
+        {options.map((o) => <button key={o} className={picked.includes(o) ? "on" : ""} onClick={() => toggle(o)}>{nice(o)}</button>)}
+        <button className="go" disabled={!picked.length} onClick={() => onPick(picked.map(nice).join(" and "))}>Done</button>
+        {extra.map((o) => <button key={o} onClick={() => onPick(o)}>{o}</button>)}
+      </div>
+    );
+  }
+  return extra.length ? <div className="ims-chips">{extra.map((o) => <button key={o} onClick={() => onPick(o)}>{o}</button>)}</div> : null;
+}
+
+export default function ChatSheet({ sid, s, setS, schema, skip, autoVoice, unlocked, onUnlock, onClose, onSaveExit }) {
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
   const [live, setLive] = useState({});        // { user } or { thinking } for the turn in flight
@@ -106,9 +139,9 @@ export default function ChatSheet({ sid, s, setS, schema, skip, autoVoice, unloc
     setS((p) => ({ ...p, ...f }));
   };
 
-  const send = async (e) => {
-    e?.preventDefault();
-    const t = text.trim();
+  const send = async (e, override) => {
+    e?.preventDefault?.();
+    const t = (override ?? text).trim();
     if (!t || busy || pacing) return;
     setText("");
     setErr("");
@@ -116,11 +149,13 @@ export default function ChatSheet({ sid, s, setS, schema, skip, autoVoice, unloc
     turnAt.current = s.transcript.length;
     setLive({ user: t });
     try {
-      // Whole reply in one response; the pacer below types it out bubble by bubble.
-      const view = await api.post(`/intake/sessions/${sid}/message`, { text: t });
-      applyForm(view);
-      prev.current = { fields: view.fields, subject: view.subject };
-      setS(view);
+      // The reply is buffered (no live streaming text): the pacer below types it out bubble by bubble.
+      await stream(`/intake/sessions/${sid}/message/stream`, { text: t }, {
+        delta: () => {},
+        form: applyForm,
+        done: (view) => { prev.current = { fields: view.fields, subject: view.subject }; setS(view); },
+        error: () => setErr("Not delivered. Tap send to try again."),
+      });
     } catch {
       setErr("Not delivered. Check your connection and try again.");
       setText(t);
@@ -222,6 +257,7 @@ export default function ChatSheet({ sid, s, setS, schema, skip, autoVoice, unloc
             </button>
           )}
         </header>
+        <button className="ims-save" onClick={() => onSaveExit?.()}>Save and finish later</button>
 
         <div className="ims-thread">
           <div className="ims-inner">
@@ -245,6 +281,7 @@ export default function ChatSheet({ sid, s, setS, schema, skip, autoVoice, unloc
                 <button className="ims-cta" onClick={skipToForm}>Review your answers →</button>
               </div>
             )}
+            {!pacing && !busy && !live.user && s.asking && <QuickReplies asking={s.asking} onPick={(t) => send(null, t)} />}
             {err && <div className="ims-err">⚠︎ {err}</div>}
             <div ref={endRef} />
           </div>

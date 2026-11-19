@@ -45,6 +45,9 @@ FIELDS = [
     {"key": "sale_structures", "label": "Sale structure", "kind": "multiselect", "options": STRUCTURES,
      "required": "if:development_site", "show": "development_site",
      "ask": "How are you thinking of selling: an outright sale, a ground lease, an air rights sale, or more than one?"},
+    {"key": "air_rights_sf", "label": "Air rights SF to sell (blank = all unused rights)", "kind": "number", "required": False,
+     "show": "air_rights",
+     "ask": "Roughly how many square feet of air rights do you want to sell? If you're not sure, I'll value all the unused rights on the lot."},
     {"key": "use_case", "label": "Property use case", "kind": "select", "options": USE_CASES,
      "required": "if:fundamental", "show": "fundamental", "ask": "What's the property used for today?"},
     {"key": "cap_rate", "label": "Cap rate (%)", "kind": "number", "required": "if:fundamental", "show": "fundamental",
@@ -74,6 +77,8 @@ def rule_true(rule: str, f: dict) -> bool:
         return vt == rule
     if rule in RULE_USES:
         return vt == "fundamental" and f.get("use_case") in RULE_USES[rule]
+    if rule == "air_rights":
+        return vt == "development_site" and "air_rights" in (f.get("sale_structures") or [])
     return True
 
 

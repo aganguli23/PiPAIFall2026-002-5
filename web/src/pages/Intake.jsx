@@ -2,7 +2,7 @@
 // conversation unlocks it (GATE messages from each side, every question answered, or "Skip conversation"); then it fades
 // in and the seller edits anything (red outlines = still needed), checks the terms box themselves and continues.
 import { useEffect, useState } from "react";
-import { useNavigate, useParams } from "react-router-dom";
+import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { api, num } from "../api.js";
 import ChatSheet, { gateMet } from "./ChatSheet.jsx";
 import FieldForm from "./FieldForm.jsx";
@@ -14,6 +14,8 @@ const rememberUnlock = (sid) => { try { localStorage.setItem(unlockKey(sid), "1"
 export default function Intake() {
   const { sid } = useParams();
   const nav = useNavigate();
+  const [q] = useSearchParams();
+  const saveExit = () => nav("/?saved=1");
   const [schema, setSchema] = useState(null);
   const [s, setS] = useState(null);
   const [chat, setChat] = useState(true);
@@ -26,7 +28,8 @@ export default function Intake() {
     api.get("/intake/schema").then(setSchema);
     api.get(`/intake/sessions/${sid}`).then((v) => {
       setS(v);
-      const u = v.status === "submitted" || v.status === "review" || wasUnlocked(sid) || gateMet(v.transcript);
+      const u = q.get("form") === "1" || v.status === "submitted" || v.status === "review" || wasUnlocked(sid) || gateMet(v.transcript);
+      if (q.get("form") === "1") rememberUnlock(sid);
       setUnlocked(u);
       setChat(!u);
     });
@@ -58,7 +61,7 @@ export default function Intake() {
     <div className="review">
       {chat && <ChatSheet sid={sid} s={s} setS={setS} schema={schema.fields} skip={schema.skip_token}
         autoVoice={s.mode === "voice" && s.transcript.length <= 1} unlocked={unlocked} onUnlock={unlock}
-        onClose={() => setChat(false)} />}
+        onClose={() => setChat(false)} onSaveExit={saveExit} />}
       {unlocked && !chat && <>
       <section className="card form-in">
         <div className="review-head">
@@ -66,7 +69,10 @@ export default function Intake() {
             <h2>Your property details</h2>
             <p className="muted small">Filled in from your conversation. Edit anything; fields outlined in red still need an answer.</p>
           </div>
-          <button className="secondary" onClick={() => setChat(true)}>💬 Back to chat</button>
+          <div className="row">
+            <button className="secondary" onClick={() => setChat(true)}>💬 Back to chat</button>
+            <button className="secondary" onClick={saveExit}>Save and finish later</button>
+          </div>
         </div>
         {s.fields.address && (
           <div className="lot">

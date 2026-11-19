@@ -341,3 +341,72 @@ CREATE TABLE IF NOT EXISTS valuation_snapshots (
   model_version text,
   PRIMARY KEY (bbl, as_of)
 );
+
+-- ---------- MVP v1 (2026-11-19): structure comps, structure multiples by NTA, NTA adjacency ----------
+-- Idempotent: safe to re-run on a live database (adds only what is missing).
+ALTER TABLE structure_comps ADD COLUMN IF NOT EXISTS is_synthetic boolean NOT NULL DEFAULT false;
+ALTER TABLE structure_comps ADD COLUMN IF NOT EXISTS fit_weight numeric NOT NULL DEFAULT 1.0;
+ALTER TABLE structure_comps ADD COLUMN IF NOT EXISTS comp_metric_value numeric;   -- AR: price; GL: implied year-1 rent
+ALTER TABLE structure_comps ADD COLUMN IF NOT EXISTS comp_metric_sf numeric;      -- AR: rights SF; GL: lot BSF
+ALTER TABLE structure_comps ADD COLUMN IF NOT EXISTS engine_base_ppbsf numeric;   -- fee base $/BSF as of deal_date (calibration)
+ALTER TABLE structure_comps ADD COLUMN IF NOT EXISTS lot_bsf numeric;
+ALTER TABLE structure_comps ADD COLUMN IF NOT EXISTS zonedist1 text;
+ALTER TABLE structure_comps ADD COLUMN IF NOT EXISTS max_far numeric;
+ALTER TABLE structure_comps ADD COLUMN IF NOT EXISTS subway_dist_m numeric;
+ALTER TABLE structure_comps ADD COLUMN IF NOT EXISTS mih text;
+ALTER TABLE structure_comps ADD COLUMN IF NOT EXISTS detail jsonb NOT NULL DEFAULT '{}';
+CREATE UNIQUE INDEX IF NOT EXISTS structure_comps_source_ref ON structure_comps (source_ref);
+CREATE INDEX IF NOT EXISTS structure_comps_lookup ON structure_comps (structure, is_synthetic, deal_date);
+
+CREATE TABLE IF NOT EXISTS nta_adjacency (
+  nta_code  text NOT NULL,
+  neighbor  text NOT NULL,
+  PRIMARY KEY (nta_code, neighbor)
+);
+CREATE TABLE IF NOT EXISTS nta_structure_multiples (
+  nta_code    text NOT NULL,
+  structure   text NOT NULL CHECK (structure IN ('fee', 'ground_lease', 'air_rights')),
+  multiple    numeric NOT NULL,
+  prior       numeric,
+  n_comps     int NOT NULL DEFAULT 0,      -- own real comps
+  eff_weight  numeric,                     -- fit-weighted evidence incl. neighbors
+  spread      numeric,
+  run_id      int,
+  updated_at  timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (nta_code, structure)
+);
+CREATE TABLE IF NOT EXISTS calibration_batches (
+  id          serial PRIMARY KEY,
+  created_at  timestamptz NOT NULL DEFAULT now(),
+  created_by  text,
+  kind        text NOT NULL,               -- fee_nta / structure_nta / backfill
+  summary     jsonb NOT NULL DEFAULT '{}',
+  before      jsonb NOT NULL DEFAULT '{}',
+  after       jsonb NOT NULL DEFAULT '{}'
+);
+ALTER TABLE dev_site_sales ADD COLUMN IF NOT EXISTS source text NOT NULL DEFAULT 'batch1';
+ALTER TABLE dev_site_sales ADD COLUMN IF NOT EXISTS bldgarea numeric;
+-- comp universe v2 (sales followed by an NB/DM filing)
+ALTER TABLE dev_site_sales ADD COLUMN IF NOT EXISTS lotfront numeric;
+ALTER TABLE dev_site_sales ADD COLUMN IF NOT EXISTS first_permit_date date;
+ALTER TABLE dev_site_sales ADD COLUMN IF NOT EXISTS permit_types text;
+ALTER TABLE dev_site_sales ADD COLUMN IF NOT EXISTS bldgclass_at_sale text;
+ALTER TABLE dev_site_sales ADD COLUMN IF NOT EXISTS tax_class_at_sale text;
+CREATE INDEX IF NOT EXISTS dev_site_sales_permit ON dev_site_sales (first_permit_date);
+-- lot profile reference tables + profiles (comp picker factors, PCA)
+CREATE TABLE IF NOT EXISTS ref_grid (cell text PRIMARY KEY, stats jsonb NOT NULL);
+CREATE TABLE IF NOT EXISTS ref_points (id serial PRIMARY KEY, kind text NOT NULL, lat double precision, lon double precision);
+CREATE INDEX IF NOT EXISTS ref_points_ll ON ref_points (lat, lon);
+CREATE TABLE IF NOT EXISTS ref_precinct_crime (precinct text PRIMARY KEY, felonies int, km2 numeric, felonies_per_km2 numeric, year int);
+CREATE TABLE IF NOT EXISTS ref_edesig (bbl text PRIMARY KEY, hazmat boolean, air boolean, noise boolean);
+CREATE TABLE IF NOT EXISTS ref_acs_tract (tract text PRIMARY KEY, vars jsonb NOT NULL);
+CREATE TABLE IF NOT EXISTS lot_profiles (
+  bbl        text PRIMARY KEY,
+  vec        real[] NOT NULL,       -- factors in profile_vocab.json column order
+  pcs        real[],                -- PCA scores (model_store/lot_pca.json)
+  version    text,
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+-- simple picker (final_simple): k-means market segment per lot and per sale
+ALTER TABLE lot_profiles ADD COLUMN IF NOT EXISTS cluster int;
+ALTER TABLE dev_site_sales ADD COLUMN IF NOT EXISTS cluster int;

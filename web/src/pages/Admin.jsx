@@ -5,7 +5,7 @@ import { api, label, money, num } from "../api.js";
 const TABS = [
   ["", "Overview"], ["gl", "Ground-lease queue"], ["air", "Air-rights queue"], ["press", "Press deals"],
   ["calibration", "Calibration workbench"], ["multiples", "NTA multiples"], ["structure", "Structure factors & comps"],
-  ["partners", "Referral partners"], ["models", "Models & settings"],
+  ["quality", "Model quality"], ["models", "Models & settings"],
 ];
 
 export default function Admin() {
@@ -18,9 +18,11 @@ export default function Admin() {
         <Route path="air" element={<Queue queue="air_rights" />} />
         <Route path="press" element={<Press />} />
         <Route path="calibration" element={<Calibration />} />
+        <Route path="quality" element={<Quality />} />
         <Route path="multiples" element={<Multiples />} />
         <Route path="structure" element={<Structure />} />
         <Route path="partners" element={<Partners />} />
+        <Route path="market" element={<Market />} />
         <Route path="models" element={<Models />} />
       </Routes>
     </div>
@@ -37,11 +39,12 @@ function Overview() {
       <div className="facts">{Object.entries(s).map(([k, v]) => <div key={k}>{label(k)}<b>{num(v)}</b></div>)}</div>
       <h4>Your next steps</h4>
       <ol>
-        <li>Train the comp picker (see <code>models/README.md</code>) and register it.</li>
-        <li>Review the ground-lease and air-rights queues; add traded.co / The Real Deal deals under Press deals.</li>
-        <li>Run each verified deal through the Calibration workbench to get its implied multiples.</li>
-        <li>Set NTA multiples and structure factors from those results; save verified deals as structure comps.</li>
-        <li>Train the referral matcher and the price forecast.</li>
+        <li>Train the comp picker on the Mac (<code>models/train_comp_ranker.py</code>, see <code>models/README.md</code>), then redeploy.</li>
+        <li>Review the ground-lease and air-rights queues (mark yes/no, enter price and SF from the document) and add traded.co / The Real Deal deals under Press deals.</li>
+        <li>Reverse-value each verified deal in the Calibration workbench (fee, ground lease, air rights) and run the batch on sold development sites.</li>
+        <li>Set NTA multiples from the per-NTA summary and the two structure factors; promote verified deals to structure comps.</li>
+        <li>Add desk-research partners (specialties, boroughs, deal history), log handoff outcomes, then train the referral matcher.</li>
+        <li>Train the hybrid LSTM price forecast and turn on valuation history.</li>
       </ol>
     </section>
   );
@@ -57,6 +60,13 @@ function Queue({ queue }) {
     const extra = st === "yes" ? { price: prompt("Price (if known)") || null, sf: prompt(queue === "air_rights" ? "SF transferred (if known)" : "Lease SF / BSF (if known)") || null, notes: prompt("Notes") || null } : {};
     await api.patch(`/admin/queues/item/${doc}`, { status: st, review: extra });
     load();
+  };
+  const promote = async (r) => {
+    const rv = r.review || {};
+    try {
+      await api.post(`/admin/queues/item/${r.document_id}/promote`, { price: rv.price ? Number(rv.price) : null, sf: rv.sf ? Number(rv.sf) : null, notes: rv.notes || null });
+      alert("Saved as a structure comp" + (rv.price && rv.sf ? " (verified: it will sway nearby valuations)." : " (listed only: add price and SF to let it sway valuations)."));
+    } catch (x) { alert(x.message); }
   };
   return (
     <section className="card">
@@ -77,6 +87,7 @@ function Queue({ queue }) {
               <td className="small">{r.remarks}</td>
               <td><a href={r.detail_url} target="_blank" rel="noreferrer">detail</a> · <a href={r.image_url} target="_blank" rel="noreferrer">image</a></td>
               <td className="nowrap">
+                {status === "yes" && <button className="chip on" onClick={() => promote(r)}>→ structure comp</button>}
                 <button className="chip" onClick={() => mark(r.document_id, "yes")}>yes</button>
                 <button className="chip" onClick={() => mark(r.document_id, "no")}>no</button>
                 <button className="chip" onClick={() => mark(r.document_id, "unsure")}>?</button>
@@ -127,8 +138,9 @@ function Press() {
           ["address", "Address"], ["bbl", "BBL"], ["structure", "Structure", null, ["fee", "ground_lease", "air_rights"]],
           ["price", "Price", "number"], ["sf", "SF", "number"], ["notes", "Notes"]]} />
       <table>
-        <thead><tr><th>Date</th><th>Source</th><th>Address</th><th>Structure</th><th>Price</th><th>SF</th><th>By</th></tr></thead>
-        <tbody>{rows.map((r) => <tr key={r.id}><td>{r.deal_date}</td><td>{r.url ? <a href={r.url} target="_blank" rel="noreferrer">{r.source}</a> : r.source}</td><td>{r.address}</td><td>{label(r.structure)}</td><td>{money(r.price)}</td><td>{num(r.sf)}</td><td>{r.entered_by}</td></tr>)}</tbody>
+        <thead><tr><th>Date</th><th>Source</th><th>Address</th><th>Structure</th><th>Price</th><th>SF</th><th>By</th><th></th></tr></thead>
+        <tbody>{rows.map((r) => <tr key={r.id}><td>{r.deal_date}</td><td>{r.url ? <a href={r.url} target="_blank" rel="noreferrer">{r.source}</a> : r.source}</td><td>{r.address}</td><td>{label(r.structure)}</td><td>{money(r.price)}</td><td>{num(r.sf)}</td><td>{r.entered_by}</td>
+          <td>{r.structure !== "fee" && <button className="chip" onClick={async () => { try { await api.post(`/admin/press-deals/${r.id}/promote`); alert("Saved as a structure comp."); } catch (x) { alert(x.message); } }}>→ structure comp</button>}</td></tr>)}</tbody>
       </table>
     </section>
   );
@@ -137,31 +149,64 @@ function Press() {
 function Calibration() {
   const [res, setRes] = useState(null);
   const [runs, setRuns] = useState([]);
+  const [sum, setSum] = useState(null);
   const [err, setErr] = useState("");
-  const load = () => api.get("/admin/calibration").then(setRuns);
+  const [batch, setBatch] = useState("");
+  const load = () => { api.get("/admin/calibration").then(setRuns); api.get("/admin/calibration/summary").then(setSum); };
   useEffect(() => { load(); }, []);
+  const imp = (r) => r.implied?.[r.structure || "fee"] || {};
   return (
-    <section className="card">
-      <h3>Calibration workbench (reverse valuation)</h3>
-      <p className="muted small">Value a property that already sold, with its actual price, to see the multiple each sale structure implies.</p>
-      <SimpleForm submitLabel="Run reverse valuation" onSubmit={async (f) => {
-        setErr("");
-        try { setRes(await api.post("/admin/calibration", clean(f))); load(); } catch (x) { setErr(x.message); }
-      }} fields={[["address", "Address or BBL"], ["sale_price", "Actual sale price", "number"], ["sale_date", "Sale date", "date"],
-        ["sf_override", "SF override (e.g. air rights transferred)", "number"], ["notes", "Notes"]]} />
-      {err && <div className="error">{err}</div>}
-      {res && (
-        <div className="calres">
-          <b>{res.subject.label}</b> · {res.subject.nta_name} · BSF {num(res.subject.bsf)} · base {money(res.base_ppbsf)}/BSF
-          <div className="facts">{Object.entries(res.implied).map(([k, v]) => <div key={k}>implied {label(k)} multiple<b>{num(v, 3)}</b></div>)}</div>
+    <>
+      <section className="card">
+        <h3>Calibration workbench (reverse valuation)</h3>
+        <p className="muted small">Value a deal that already happened at its actual price, using only comps that sold before it. The engine solves for the
+          multiple that reproduces the price: for fee deals that is the neighborhood (NTA) multiple, for ground leases and air rights the structure factor.</p>
+        <SimpleForm submitLabel="Run reverse valuation" onSubmit={async (f) => {
+          setErr("");
+          try { setRes(await api.post("/admin/calibration", clean(f))); load(); } catch (x) { setErr(x.message); }
+        }} fields={[["address", "Address"], ["structure", "Deal structure", null, ["fee", "ground_lease", "air_rights"]], ["sale_price", "Actual price", "number"],
+          ["sale_date", "Deal date", "date"], ["sf_override", "SF override (e.g. air rights SF transferred)", "number"], ["source_ref", "ACRIS doc ID / article URL"], ["notes", "Notes"]]} />
+        {err && <div className="error">{err}</div>}
+        {res && (
+          <div className="calres">
+            <b>{res.subject.label}</b> · {res.subject.nta_name} · SF used {num(res.bsf_used)} · comps base {money(res.base_ppbsf)}/BSF · unadjusted {money(res.unadjusted_value)}
+            <div className="facts">
+              <div>all-in multiple<b>{num(res.implied.fee.all_in_multiple, 3)}</b></div>
+              <div>implied NTA multiple<b>{num(res.implied[res.structure || "fee"].implied_nta_multiple, 3)}</b></div>
+              <div>implied {label(res.structure)} factor<b>{num(res.implied[res.structure || "fee"].implied_structure_factor, 3)}</b></div>
+            </div>
+          </div>
+        )}
+      </section>
+      <section className="card">
+        <h3>Batch: reverse-value sold development sites</h3>
+        <p className="muted small">Runs up to 200 per click here (the whole city: <code>models/calibrate_from_sales.py</code> on the Mac). Results feed the per-NTA summary below.</p>
+        <div className="row">
+          <input placeholder="NTA code (blank = all)" value={batch} onChange={(e) => setBatch(e.target.value)} />
+          <button className="primary small" onClick={async () => { const r = await api.post("/admin/calibration/batch-from-sales", { nta_code: batch || null, limit: 200 }); alert(`Ran ${r.ran} reverse valuations`); load(); }}>Run batch</button>
         </div>
+      </section>
+      {sum && (
+        <section className="card">
+          <h3>Per-neighborhood implied multiples (fee deals)</h3>
+          <p className="muted small">Review, then set the multiple in the NTA multiples tab. Nothing is applied automatically.</p>
+          {sum.structures.length > 0 && <p>Structure factors implied so far: {sum.structures.map((x) => `${label(x.structure)} ${num(x.median_implied_factor, 3)} (${x.runs} deals)`).join(" · ")}</p>}
+          <table><thead><tr><th>NTA</th><th>Neighborhood</th><th>Borough</th><th>Runs</th><th>Median implied</th><th>IQR</th><th>Current</th></tr></thead>
+            <tbody>{sum.nta.map((n) => <tr key={n.nta_code}><td>{n.nta_code}</td><td>{n.nta_name}</td><td>{n.borough}</td><td>{n.runs}</td><td><b>{num(n.median_implied, 3)}</b></td>
+              <td>{num(n.p25, 2)} – {num(n.p75, 2)}</td><td>{num(n.current_multiple, 3)}{n.is_placeholder ? " (placeholder)" : ""}</td></tr>)}</tbody></table>
+        </section>
       )}
-      <table>
-        <thead><tr><th>#</th><th>Property</th><th>NTA</th><th>Sale price</th><th>Base $/BSF</th><th>Fee</th><th>Ground lease</th><th>Air rights</th><th>By</th></tr></thead>
-        <tbody>{runs.map((r) => <tr key={r.id}><td>{r.id}</td><td>{r.label}</td><td>{r.nta_code}</td><td>{money(r.sale_price)}</td><td>{money(r.base_ppbsf)}</td>
-          <td>{num(r.implied?.fee, 3)}</td><td>{num(r.implied?.ground_lease, 3)}</td><td>{num(r.implied?.air_rights, 3)}</td><td>{r.created_by}</td></tr>)}</tbody>
-      </table>
-    </section>
+      <section className="card">
+        <h3>Runs</h3>
+        <table>
+          <thead><tr><th>#</th><th>Property</th><th>NTA</th><th>Structure</th><th>Price</th><th>Base $/BSF</th><th>All-in</th><th>Implied NTA</th><th>Implied factor</th><th>By</th><th></th></tr></thead>
+          <tbody>{runs.map((r) => <tr key={r.id}><td>{r.id}</td><td>{r.label}</td><td>{r.nta_code}</td><td>{label(r.structure || "fee")}</td><td>{money(r.sale_price)}</td><td>{money(r.base_ppbsf)}</td>
+            <td>{num(imp(r).all_in_multiple, 3)}</td><td>{num(imp(r).implied_nta_multiple, 3)}</td><td>{num(imp(r).implied_structure_factor, 3)}</td><td>{r.created_by}</td>
+            <td>{["ground_lease", "air_rights"].includes(r.structure) && (r.structure_comp_id ? `comp #${r.structure_comp_id}` :
+              <button className="chip" onClick={async () => { await api.post(`/admin/calibration/${r.id}/promote`); load(); }}>→ structure comp</button>)}</td></tr>)}</tbody>
+        </table>
+      </section>
+    </>
   );
 }
 
@@ -199,8 +244,9 @@ function Multiples() {
 function Structure() {
   const [factors, setFactors] = useState([]);
   const [comps, setComps] = useState([]);
-  const load = () => { api.get("/admin/structure-factors").then(setFactors); api.get("/admin/structure-comps").then(setComps); };
-  useEffect(() => { load(); }, []);
+  const [syn, setSyn] = useState(false);
+  const load = () => { api.get("/admin/structure-factors").then(setFactors); api.get(`/admin/structure-comps?synthetic=${syn}`).then(setComps); };
+  useEffect(load, [syn]);
   return (
     <>
       <section className="card">
@@ -220,30 +266,97 @@ function Structure() {
           fields={[["structure", "Structure", null, ["ground_lease", "air_rights"]], ["source", "Source", null, ["acris_review", "press_deal", "manual"]],
             ["source_ref", "Doc ID / URL"], ["address", "Address"], ["deal_date", "Deal date", "date"], ["price", "Price", "number"],
             ["sf", "SF", "number"], ["implied_multiple", "Implied multiple (from calibration)", "number"], ["notes", "Notes"]]} />
-        <table>
-          <thead><tr><th>Structure</th><th>Address</th><th>NTA</th><th>Date</th><th>Price</th><th>SF</th><th>$/SF</th><th>Implied multiple</th><th>By</th></tr></thead>
-          <tbody>{comps.map((c) => <tr key={c.id}><td>{label(c.structure)}</td><td>{c.address || c.bbl}</td><td>{c.nta_code}</td><td>{c.deal_date}</td><td>{money(c.price)}</td><td>{num(c.sf)}</td><td>{money(c.price_per_sf)}</td><td>{num(c.implied_multiple, 3)}</td><td>{c.verified_by}</td></tr>)}</tbody>
-        </table>
+        <div className="chips">
+          <button className={"chip" + (!syn ? " on" : "")} onClick={() => setSyn(false)}>Real deals</button>
+          <button className={"chip" + (syn ? " on" : "")} onClick={() => setSyn(true)}>Synthetic (training only)</button>
+        </div>
+        <div className="table-wrap"><table>
+          <thead><tr><th>Structure</th><th>Address</th><th>NTA</th><th>Date</th><th>Price / yr-1 rent</th><th>SF</th><th>$/SF</th><th>Fee $/BSF then</th><th>Implied multiple</th><th>Fit weight</th><th>Notes</th></tr></thead>
+          <tbody>{comps.map((c) => <tr key={c.id}><td>{label(c.structure)}</td><td>{c.address || c.bbl}</td><td>{c.nta_code}</td><td>{c.deal_date}</td>
+            <td>{money(c.comp_metric_value ?? c.price)}</td><td>{num(c.comp_metric_sf ?? c.sf)}</td>
+            <td>{c.comp_metric_value && c.comp_metric_sf ? money(c.comp_metric_value / c.comp_metric_sf) : money(c.price_per_sf)}</td>
+            <td>{money(c.engine_base_ppbsf)}</td><td>{num(c.implied_multiple, 4)}</td><td>{num(c.fit_weight, 2)}</td>
+            <td className="small">{(c.notes || "").slice(0, 80)}</td></tr>)}</tbody>
+        </table></div>
       </section>
     </>
   );
 }
 
 function Partners() {
-  const [rows, setRows] = useState([]);
-  const load = () => api.get("/admin/partners").then(setRows);
-  useEffect(() => { load(); }, []);
+  const [data, setData] = useState({ total: 0, rows: [], counts: [] });
+  const [type, setType] = useState("");
+  const [q, setQ] = useState("");
+  const [offset, setOffset] = useState(0);
+  const [hand, setHand] = useState([]);
+  const load = () => {
+    api.get(`/admin/partners?limit=50&offset=${offset}${type ? "&partner_type=" + type : ""}${q ? "&q=" + encodeURIComponent(q) : ""}`).then(setData);
+    api.get("/admin/handoffs").then(setHand);
+  };
+  useEffect(() => { load(); }, [type, offset]);
   const types = ["listing_broker", "appraiser", "valuation_firm", "attorney", "surveyor", "photographer", "expediter", "zoning_consultant"];
   return (
+    <>
+      <section className="card">
+        <h3>Referral partners ({num(data.total)})</h3>
+        <p className="muted small">{data.counts.map((c) => `${label(c.partner_type)} · ${c.source}: ${num(c.n)}`).join("  |  ")}</p>
+        <p className="muted small">NYS DOS licensees are the universe; desk research adds specialties, boroughs and deal history, which the matcher uses.</p>
+        <SimpleForm submitLabel="Add partner" onSubmit={async (f) => { await api.post("/admin/partners", { ...clean(f), boroughs: f.boroughs ? f.boroughs.split(",").map((s) => s.trim()) : [] }); load(); }}
+          fields={[["partner_type", "Type", null, types], ["name", "Name"], ["firm", "Firm"], ["website", "Website"], ["phone", "Phone"],
+            ["email", "Email"], ["boroughs", "Boroughs (comma separated)"], ["specialties", "Specialties"], ["license_number", "License #"], ["notes", "Source / notes"]]} />
+        <div className="row">
+          <select value={type} onChange={(e) => { setType(e.target.value); setOffset(0); }}><option value="">All types</option>{types.map((t) => <option key={t} value={t}>{label(t)}</option>)}</select>
+          <input placeholder="Search name, firm, specialty" value={q} onChange={(e) => setQ(e.target.value)} onKeyDown={(e) => e.key === "Enter" && (setOffset(0), load())} />
+          <button className="secondary small" onClick={() => { setOffset(0); load(); }}>Search</button>
+        </div>
+        <table>
+          <thead><tr><th>Type</th><th>Firm</th><th>Name</th><th>Boroughs</th><th>Specialties</th><th>Deals</th><th>License</th><th>Source</th><th></th></tr></thead>
+          <tbody>{data.rows.map((p) => <tr key={p.id}><td>{label(p.partner_type)}</td><td>{p.website ? <a href={p.website} target="_blank" rel="noreferrer">{p.firm}</a> : p.firm}</td><td>{p.name}</td>
+            <td>{(p.boroughs || []).join(", ")}</td><td className="small">{p.specialties}</td><td>{p.deals}</td><td className="small">{p.license_type} {p.license_number}</td><td>{p.source}</td>
+            <td><button className="chip" onClick={async () => { const ref = prompt("Deal (address / BBL and year)"); if (ref) { await api.post(`/admin/partners/${p.id}/deals`, { sale_ref: ref, role: prompt("Role (e.g. seller broker)") || null }); load(); } }}>+ deal</button></td></tr>)}</tbody>
+        </table>
+        <div className="row">
+          <button className="secondary small" disabled={offset === 0} onClick={() => setOffset(Math.max(0, offset - 50))}>Prev</button>
+          <button className="secondary small" disabled={offset + 50 >= data.total} onClick={() => setOffset(offset + 50)}>Next</button>
+        </div>
+      </section>
+      <section className="card">
+        <h3>Referral handoffs (outcome labels for the matcher)</h3>
+        <table><thead><tr><th>#</th><th>Valuation</th><th>Partner</th><th>Type</th><th>Score</th><th>Why</th><th>Outcome</th></tr></thead>
+          <tbody>{hand.map((h) => <tr key={h.id}><td>{h.id}</td><td>{h.label}</td><td>{h.firm || h.name}</td><td>{label(h.partner_type)}</td><td>{num(h.score, 2)}</td><td className="small">{h.reasons}</td>
+            <td><select value={h.status} onChange={async (e) => { await api.patch(`/admin/handoffs/${h.id}`, { status: e.target.value }); load(); }}>
+              {["logged", "contacted", "engaged", "declined"].map((x) => <option key={x}>{x}</option>)}</select></td></tr>)}</tbody></table>
+      </section>
+    </>
+  );
+}
+
+function Market() {
+  const [area, setArea] = useState("NYC");
+  const [gran, setGran] = useState("year");
+  const [d, setD] = useState(null);
+  useEffect(() => { api.get(`/admin/market-index?area=${encodeURIComponent(area)}&granularity=${gran}`).then(setD); }, [area, gran]);
+  if (!d) return null;
+  const pts = d.rows.map((r) => Number(r.median_ppbsf));
+  const fc = d.forecast?.forecast_ppbsf || [];
+  const all = [...pts, ...fc];
+  const max = Math.max(...all, 1), W = 760, H = 170, n = all.length || 1;
+  const xy = (v, i) => `${(i / Math.max(n - 1, 1)) * (W - 40) + 30},${H - 20 - (v / max) * (H - 40)}`;
+  return (
     <section className="card">
-      <h3>Referral partners ({rows.length})</h3>
-      <SimpleForm submitLabel="Add partner" onSubmit={async (f) => { await api.post("/admin/partners", { ...clean(f), boroughs: f.boroughs ? f.boroughs.split(",").map((s) => s.trim()) : [] }); load(); }}
-        fields={[["partner_type", "Type", null, types], ["name", "Name"], ["firm", "Firm"], ["website", "Website"], ["phone", "Phone"],
-          ["email", "Email"], ["boroughs", "Boroughs (comma separated)"], ["specialties", "Specialties"]]} />
-      <table>
-        <thead><tr><th>Type</th><th>Firm</th><th>Name</th><th>Boroughs</th><th>Specialties</th><th>License</th><th>Source</th></tr></thead>
-        <tbody>{rows.map((p) => <tr key={p.id}><td>{label(p.partner_type)}</td><td>{p.website ? <a href={p.website} target="_blank" rel="noreferrer">{p.firm}</a> : p.firm}</td><td>{p.name}</td><td>{(p.boroughs || []).join(", ")}</td><td className="small">{p.specialties}</td><td className="small">{p.license_type} {p.license_number}</td><td>{p.source}</td></tr>)}</tbody>
-      </table>
+      <h3>Median development-site $/BSF</h3>
+      <div className="row">
+        <select value={area} onChange={(e) => setArea(e.target.value)}>{["NYC", ...d.areas.filter((a) => a !== "NYC")].map((a) => <option key={a}>{a}</option>)}</select>
+        <select value={gran} onChange={(e) => setGran(e.target.value)}><option value="year">Yearly</option><option value="quarter">Quarterly</option></select>
+        <span className="muted small">{d.forecast ? `Forecast: ${d.forecast.version}` : "Forecast appears here after the hybrid LSTM is trained (models/train_price_forecast.py)."}</span>
+      </div>
+      <svg className="spark" viewBox={`0 0 ${W} ${H}`}>
+        <polyline fill="none" stroke="#1f3a5f" strokeWidth="2" points={pts.map(xy).join(" ")} />
+        {fc.length > 0 && <polyline fill="none" stroke="#c0392b" strokeDasharray="5 4" strokeWidth="2" points={[pts.length - 1, ...fc.map((_, i) => pts.length + i)].map((i) => xy(all[i], i)).join(" ")} />}
+        {pts.map((v, i) => <circle key={i} cx={xy(v, i).split(",")[0]} cy={xy(v, i).split(",")[1]} r="3" fill="#1f3a5f"><title>{d.rows[i].period}: {money(v)} ({d.rows[i].n_sales} sales)</title></circle>)}
+      </svg>
+      <table><thead><tr><th>Period</th><th>Median $/BSF</th><th>Sales</th></tr></thead>
+        <tbody>{d.rows.map((r) => <tr key={r.period}><td>{r.period}</td><td>{money(r.median_ppbsf)}</td><td>{r.n_sales}</td></tr>)}</tbody></table>
     </section>
   );
 }
@@ -256,12 +369,70 @@ function Models() {
     <>
       <section className="card">
         <h3>Model registry</h3>
+        <p className="muted small">Trained models are exported to <code>api/lotwise/model_store/</code> by the scripts in <code>models/</code>, registered with kind "trained",
+          and picked up after a redeploy. Until then every slot runs its baseline.</p>
         <table><thead><tr><th>Name</th><th>Version</th><th>Kind</th><th>Metrics</th><th>Notes</th></tr></thead>
           <tbody>{models.map((m) => <tr key={m.name}><td>{m.name}</td><td>{m.version}</td><td>{m.kind}</td><td className="small">{JSON.stringify(m.metrics)}</td><td className="small">{m.notes}</td></tr>)}</tbody></table>
       </section>
       <section className="card">
         <h3>Settings</h3>
         <table><tbody>{settings.map((s) => <tr key={s.key}><td>{s.key}</td><td><code className="small">{JSON.stringify(s.value)}</code></td></tr>)}</tbody></table>
+      </section>
+    </>
+  );
+}
+
+function Quality() {
+  const [q, setQ] = useState(null);
+  useEffect(() => { api.get("/admin/quality").then(setQ); }, []);
+  if (!q) return <div className="muted">Loading…</div>;
+  const ranker = q.models.find((m) => m.name === "comp_ranker");
+  const rm = ranker?.metrics || {};
+  const bt = q.backtest?.summary || {};
+  const ci = (x) => (x ? `${num(x[0], 3)} (95% interval ${num(x[1], 3)} to ${num(x[2], 3)})` : "–");
+  return (
+    <>
+      <section className="card">
+        <h3>Comp universe</h3>
+        <p className="muted small">Sales followed by an NB or DM permit on the lot, $/BSF outliers beyond 3 SD of their borough removed.</p>
+        <div className="facts"><div>Sales<b>{num(q.universe?.sales)}</b></div><div>Usable<b>{num(q.universe?.usable)}</b></div>
+          <div>Outliers removed<b>{num(q.universe?.outliers)}</b></div><div>From<b>{q.universe?.first}</b></div><div>To<b>{q.universe?.last}</b></div></div>
+      </section>
+      <section className="card">
+        <h3>Fee comp picker</h3>
+        <p>Live: <b>{ranker?.version}</b> ({ranker?.kind})</p>
+        <p className="muted small">Held-out sales {rm.test_period?.join(" to ")} (n = {num(rm.test)}). Median error of the 5-comp value, lower is better.</p>
+        <table><tbody>
+          <tr><td>Random 5 comps (baseline)</td><td>{num(rm.random_median_error, 3)}</td></tr>
+          <tr><td>Hand-weighted similarity</td><td>{num(rm.similarity_median_error, 3)}</td></tr>
+          <tr><td>{rm.k ? "Simple picker (segments + regression)" : "Trained (PCA lot profiles)"}</td><td><b>{num(rm.trained_median_error, 3)}</b></td></tr>
+          <tr><td>Trained minus random</td><td>{ci(rm.trained_minus_random)}</td></tr>
+          <tr><td>Trained minus similarity</td><td>{ci(rm.trained_minus_similarity)}</td></tr>
+        </tbody></table>
+        {rm.top_features && <p className="muted small">Strongest signals: {rm.top_features.slice(0, 8).map((f) => f[0]).join(", ")}</p>}
+        {rm.k && (
+          <>
+            <p className="muted small">Simple picker: comps must share the subject's market segment (k-means, {rm.k} segments, widened to the
+              next-closest segments only if fewer than 5 qualify). Comp weights come from a regression fitted to minimize price error on
+              completed sales: a positive weight means the comp counts less as that feature grows.</p>
+            <table><thead><tr><th>Feature</th><th>Weight (per unit)</th></tr></thead>
+              <tbody>{Object.entries(rm.beta || {}).map(([f, b]) => <tr key={f}><td>{label(f)}</td><td>{num(b, 4)}</td></tr>)}</tbody></table>
+          </>
+        )}
+      </section>
+      <section className="card">
+        <h3>Structure valuations (leave-one-out on real deals)</h3>
+        <table><thead><tr><th>Structure</th><th>Deals</th><th>Model</th><th>0.50 / 0.04 prior only</th><th>Manhattan level only</th><th>Within 25%</th></tr></thead>
+          <tbody>{["air_rights", "ground_lease"].map((k) => bt[k] && (
+            <tr key={k}><td>{label(k)}</td><td>{bt[k].n}</td><td><b>{num(bt[k].median_abs_log_error, 3)}</b></td><td>{num(bt[k].prior_only, 3)}</td>
+              <td>{num(bt[k].manhattan_level_only, 3)}</td><td>{bt[k].within_25pct != null ? Math.round(bt[k].within_25pct * 100) + "%" : "–"}</td></tr>))}</tbody></table>
+        <p className="muted small">Errors are median |log(predicted / actual)|: 0.3 means a typical miss of about 35%.</p>
+      </section>
+      <section className="card">
+        <h3>Calibration runs</h3>
+        <table><thead><tr><th>#</th><th>When</th><th>Kind</th><th>By</th><th>Summary</th></tr></thead>
+          <tbody>{q.batches.map((b) => <tr key={b.id}><td>{b.id}</td><td>{new Date(b.created_at).toLocaleString()}</td><td>{label(b.kind)}</td><td>{b.created_by}</td>
+            <td className="small">{JSON.stringify(b.summary).slice(0, 160)}</td></tr>)}</tbody></table>
       </section>
     </>
   );

@@ -1,0 +1,259 @@
+"""MVP v1 calibration (run from the Mac or Admin > Calibration).
+
+1. fee_nta        Reverse-value every model-usable development-site sale from 2018 on, as of its own sale date, with the
+                  live engine (5 comps, 2 years, own lot excluded). implied = actual $/BSF / comps base. Aggregate log
+                  multiples by NTA and shrink toward 1.0 (3 pseudo-sales) and toward adjacent NTAs. Iterated, because the
+                  comps base itself is normalized by the multiples.
+2. backfill       For every structure comp (real and synthetic): the engine's fee $/BSF at its lot as of deal_date
+                  -> engine_base_ppbsf, implied_multiple = comp_metric_per_bsf / engine_base_ppbsf.
+3. structure_nta  Real comps only (synthetic are for training and tests). Per Manhattan NTA and structure: fit-weighted
+                  log-mean of implied multiples, a pull from adjacent NTAs (half weight) and the broker prior counted as
+                  prior_n comps (settings.structure_rules: air rights 3 around 0.50, ground lease 12 around 0.04, tuned by
+                  backtest). The Manhattan-wide level goes to structure_factors.
+4. backtest       Leave-one-out on real comps with the live comp-anchored rule (engines.devsite.structure_per_unit).
+Every run writes a calibration_batches row with before/after so it can be reviewed and rolled back."""
+import math
+import statistics
+from collections import defaultdict
+from datetime import date
+
+from . import db
+from .calibration import subject_from_sale
+from .engines import devsite, params
+
+WINSOR = 1.0            # clip |log implied| at this before averaging (one bad deal cannot swing an NTA)
+PRIOR_N = 3.0
+NEIGHBOR_W = 0.5
+
+
+def _adjacency() -> dict[str, list[str]]:
+    adj = defaultdict(list)
+    for r in db.all("SELECT nta_code, neighbor FROM nta_adjacency"):
+        adj[r["nta_code"]].append(r["neighbor"])
+    return adj
+
+
+def _clip(x: float) -> float:
+    return max(-WINSOR, min(WINSOR, x))
+
+
+def _shrink(own: list[tuple[float, float]], nb: list[tuple[float, float]], prior_log: float,
+            prior_n: float | None = None, neighbor_w: float | None = None) -> tuple[float, float, float]:
+    """own / nb: [(log value, weight)]. Returns (log multiple, effective weight, weighted sd of own+nb)."""
+    pn = PRIOR_N if prior_n is None else prior_n
+    nw = NEIGHBOR_W if neighbor_w is None else neighbor_w
+    w_own = sum(w for _, w in own)
+    w_nb = sum(w for _, w in nb) * nw
+    num = sum(l * w for l, w in own) + sum(l * w * nw for l, w in nb) + prior_log * pn
+    den = w_own + w_nb + pn
+    mu = num / den
+    pts = own + [(l, w * nw) for l, w in nb]
+    tw = sum(w for _, w in pts)
+    sd = math.sqrt(sum(w * (l - mu) ** 2 for l, w in pts) / tw) if tw > 0 else None
+    return mu, w_own + w_nb, sd
+
+
+# ---------------------------------------------------------------- 1. fee NTA multiples
+def fee_implied(year_from: int = 2018, before: str | None = None) -> list[dict]:
+    rows = db.all("""SELECT s.*, f.ped_count FROM dev_site_sales s LEFT JOIN comp_features f USING (sale_id)
+                     WHERE s.usable_for_model AND NOT s.ppbsf_outlier AND s.lat IS NOT NULL AND s.nta_code IS NOT NULL
+                       AND s.first_permit_date IS NOT NULL
+                       AND s.sale_year >= %s AND (%s::date IS NULL OR s.sale_date < %s::date)""", (year_from, before, before))
+    out = []
+    for r in rows:
+        subj = subject_from_sale(r)
+        f = devsite.fee_ppbsf(subj, str(r["sale_date"]), exclude_bbl=subj["bbl"])
+        if len(f["chosen"]) < 5 or f["meta"]["window_widened"] or not f["base"]:
+            continue
+        out.append({"sale_id": r["sale_id"], "nta_code": r["nta_code"], "sale_date": r["sale_date"],
+                    "actual": float(r["price_per_bsf"]), "base": f["base"],
+                    "log_implied": math.log(float(r["price_per_bsf"]) / f["base"])})
+    return out
+
+
+def fee_multiples_from(implied: list[dict]) -> dict[str, dict]:
+    adj = _adjacency()
+    by = defaultdict(list)
+    for x in implied:
+        by[x["nta_code"]].append((_clip(x["log_implied"]), 1.0))
+    codes = {r["nta_code"] for r in db.all("SELECT nta_code FROM nta_multiples")} | set(by)
+    res = {}
+    for c in codes:
+        nb = [p for n in adj.get(c, []) for p in by.get(n, [])]
+        mu, w, sd = _shrink(by.get(c, []), nb, 0.0)
+        res[c] = {"multiple": round(math.exp(mu), 4), "n": len(by.get(c, [])), "eff_weight": round(w, 2),
+                  "spread": round(sd, 3) if sd is not None else None}
+    return res
+
+
+def write_fee_multiples(res: dict[str, dict], who: str, notes: str):
+    for c, m in res.items():
+        db.run("""INSERT INTO nta_multiples (nta_code, multiple, comp_count, spread, approved_by, notes, is_placeholder, updated_at)
+                  VALUES (%s,%s,%s,%s,%s,%s,%s,now())
+                  ON CONFLICT (nta_code) DO UPDATE SET multiple = EXCLUDED.multiple, comp_count = EXCLUDED.comp_count,
+                    spread = EXCLUDED.spread, approved_by = EXCLUDED.approved_by, notes = EXCLUDED.notes,
+                    is_placeholder = EXCLUDED.is_placeholder, updated_at = now() RETURNING nta_code""",
+               (c, m["multiple"], m["n"], m["spread"], who, notes, m["eff_weight"] == 0))
+        db.run("INSERT INTO nta_multiple_history (nta_code, multiple, changed_by, notes) VALUES (%s,%s,%s,%s) RETURNING id",
+               (c, m["multiple"], who, notes))
+
+
+def fee_error(implied_eval: list[dict], mults: dict[str, float]) -> float:
+    """Median |log(predicted / actual)| where predicted = base x subject NTA multiple."""
+    errs = [abs(x["log_implied"] - math.log(mults.get(x["nta_code"], 1.0))) for x in implied_eval]
+    return round(statistics.median(errs), 4) if errs else None
+
+
+def calibrate_fee(who: str = "calibrate_v2", iterations: int = 3, log=print) -> dict:
+    before = {r["nta_code"]: float(r["multiple"]) for r in db.all("SELECT nta_code, multiple FROM nta_multiples")}
+    # honest check first: fit on sales before 2025, measure on 2025-2026 sales
+    for it in range(iterations):
+        train = fee_implied(2018, before="2025-01-01")
+        res = fee_multiples_from(train)
+        write_fee_multiples(res, who, f"holdout fit iteration {it + 1}")
+    test = fee_implied(2025)
+    holdout = {"sales": len(test), "error_uncalibrated": fee_error(test, {}),
+               "error_calibrated": fee_error(test, {k: v["multiple"] for k, v in res.items()})}
+    log(f"  fee holdout (2025-26 sales, n={holdout['sales']}): median |log error| {holdout['error_uncalibrated']} -> {holdout['error_calibrated']}")
+    for it in range(iterations):
+        impl = fee_implied(2018)
+        res = fee_multiples_from(impl)
+        write_fee_multiples(res, who, f"MVP v1 calibration iteration {it + 1} ({len(impl)} sales)")
+        log(f"  fee iteration {it + 1}: {len(impl)} sales, {sum(1 for v in res.values() if v['n'])} NTAs with own sales")
+    after = {k: v["multiple"] for k, v in res.items()}
+    b = db.run("INSERT INTO calibration_batches (created_by, kind, summary, before, after) VALUES (%s,'fee_nta',%s,%s,%s) RETURNING id",
+               (who, db.J({"sales": len(impl), "holdout": holdout}), db.J(before), db.J(after)))
+    return {"batch_id": b["id"], "sales": len(impl), "holdout": holdout}
+
+
+# ---------------------------------------------------------------- 2. structure comps backfill
+def subject_from_comp(r: dict) -> dict:
+    from .lot_profile import stored_factor
+    return {"ok": True, "bbl": r["bbl"], "lat": r["lat"], "lon": r["lon"], "nta_code": r["nta_code"], "zonedist1": r.get("zonedist1"),
+            "max_far": float(r.get("max_far") or 0), "bsf": float(r.get("lot_bsf") or 0), "mih": r.get("mih"),
+            "subway_dist_m": r.get("subway_dist_m"), "ped": None, "far_resolved": True,
+            "lotfront": stored_factor(r["bbl"], "lot_front") if r.get("bbl") else None}
+
+
+def backfill_structure(who: str = "calibrate_v2", log=print) -> dict:
+    rows = db.all("SELECT * FROM structure_comps WHERE lat IS NOT NULL AND comp_metric_value > 0 AND comp_metric_sf > 0")
+    done, weak = 0, 0
+    for r in rows:
+        f = devsite.fee_ppbsf(subject_from_comp(r), str(r["deal_date"]), exclude_bbl=r["bbl"])
+        if not f["fee_ppbsf"]:
+            continue
+        metric = float(r["comp_metric_value"]) / float(r["comp_metric_sf"])
+        implied = metric / f["fee_ppbsf"]
+        quality = "ok" if len(f["chosen"]) >= 5 and not f["meta"]["window_widened"] else "widened_window"
+        weak += quality != "ok"
+        db.run("""UPDATE structure_comps SET engine_base_ppbsf = %s, implied_multiple = %s,
+                  detail = detail || %s WHERE id = %s RETURNING id""",
+               (round(f["fee_ppbsf"], 2), round(implied, 5),
+                db.J({"base_quality": quality, "base_window_years": f["meta"]["window_years"], "base_comps": len(f["chosen"])}), r["id"]))
+        done += 1
+    log(f"  backfilled {done} structure comps ({weak} on a widened fee window)")
+    return {"backfilled": done, "widened_window": weak}
+
+
+# ---------------------------------------------------------------- 3. structure multiples by NTA
+def structure_multiples_from(rows: list[dict], structure: str, prior_n: float | None = None,
+                             neighbor_w: float | None = None) -> tuple[dict, float]:
+    cfg = params.setting("structure_rules")
+    prior_n = float(cfg["prior_n"][structure]) if prior_n is None else prior_n
+    neighbor_w = float(cfg["neighbor_w"]) if neighbor_w is None else neighbor_w
+    prior = math.log(params.PRIORS[structure])
+    adj = _adjacency()
+    by = defaultdict(list)
+    for r in rows:
+        by[r["nta_code"]].append((prior + _clip(math.log(float(r["implied_multiple"])) - prior), float(r["fit_weight"])))
+    allpts = [p for v in by.values() for p in v]
+    tw = sum(w for _, w in allpts)
+    level = math.exp((sum(l * w for l, w in allpts) + prior * prior_n) / (tw + prior_n)) if tw else math.exp(prior)
+    codes = {r["nta_code"] for r in db.all("SELECT nta_code FROM nta_2020 WHERE nta_code LIKE 'MN%%'")}
+    res = {}
+    for c in codes:
+        nb = [p for n in adj.get(c, []) for p in by.get(n, [])]
+        mu, w, sd = _shrink(by.get(c, []), nb, prior, prior_n, neighbor_w)
+        res[c] = {"multiple": round(math.exp(mu), 5), "n": len(by.get(c, [])), "eff_weight": round(w, 2),
+                  "spread": round(sd, 3) if sd is not None else None, "prior": math.exp(prior)}
+    return res, level
+
+
+def calibrate_structures(who: str = "calibrate_v2", log=print, exclude_ids=()) -> dict:
+    summary = {}
+    before = {f"{r['nta_code']}|{r['structure']}": float(r["multiple"]) for r in db.all("SELECT * FROM nta_structure_multiples")}
+    after = {}
+    for s in ("air_rights", "ground_lease"):
+        rows = db.all("""SELECT * FROM structure_comps WHERE structure = %s AND NOT is_synthetic AND verified AND fit_weight > 0
+                           AND implied_multiple > 0 AND coalesce(detail->>'base_quality', 'ok') = 'ok' AND NOT (id = ANY(%s))""",
+                      (s, list(exclude_ids) or [0]))
+        res, level = structure_multiples_from(rows, s)
+        db.run("DELETE FROM nta_structure_multiples WHERE structure = %s RETURNING nta_code", (s,))
+        for c, m in res.items():
+            db.run("""INSERT INTO nta_structure_multiples (nta_code, structure, multiple, prior, n_comps, eff_weight, spread)
+                      VALUES (%s,%s,%s,%s,%s,%s,%s) RETURNING nta_code""", (c, s, m["multiple"], m["prior"], m["n"], m["eff_weight"], m["spread"]))
+            after[f"{c}|{s}"] = m["multiple"]
+        db.run("""INSERT INTO structure_factors (structure, factor, updated_by, notes, is_placeholder, updated_at)
+                  VALUES (%s,%s,%s,%s,false,now()) ON CONFLICT (structure) DO UPDATE SET factor = EXCLUDED.factor,
+                  updated_by = EXCLUDED.updated_by, notes = EXCLUDED.notes, is_placeholder = false, updated_at = now() RETURNING structure""",
+               (s, round(level, 5), who, f"Manhattan-wide level from {len(rows)} real comps + prior"))
+        ws = sorted(float(r["implied_multiple"]) for r in rows)
+        summary[s] = {"real_comps": len(rows), "manhattan_level": round(level, 4),
+                      "median_implied": round(statistics.median(ws), 4) if ws else None,
+                      "ntas_with_own_comps": sum(1 for v in res.values() if v["n"])}
+        log(f"  {s}: {len(rows)} real comps, Manhattan level {level:.4f} (prior {params.PRIORS[s]}), median implied {summary[s]['median_implied']}")
+    b = db.run("INSERT INTO calibration_batches (created_by, kind, summary, before, after) VALUES (%s,'structure_nta',%s,%s,%s) RETURNING id",
+               (who, db.J(summary), db.J(before), db.J(after)))
+    db.run("UPDATE nta_structure_multiples SET run_id = %s RETURNING nta_code", (b["id"],))
+    return {"batch_id": b["id"], **summary}
+
+
+# ---------------------------------------------------------------- backtest (leave one out, real comps)
+def backtest_structures(log=print) -> dict:
+    """Value each real comp as of its deal date without itself: multiple from the other comps + sway from the others
+    nearby. Compare predicted metric ($/rights SF or rent/BSF) with actual. Baselines: prior only, Manhattan level only."""
+    out = {}
+    for s in ("air_rights", "ground_lease"):
+        rows = db.all("""SELECT * FROM structure_comps WHERE structure = %s AND NOT is_synthetic AND verified AND fit_weight > 0
+                           AND implied_multiple > 0 AND coalesce(detail->>'base_quality', 'ok') = 'ok'""", (s,))
+        errs, e_prior, e_level, per = [], [], [], []
+        for r in rows:
+            others = [x for x in rows if x["id"] != r["id"]]
+            res, level = structure_multiples_from(others, s)
+            m = res.get(r["nta_code"], {}).get("multiple", level)
+            subj = subject_from_comp(r)
+            near = devsite.structure_comps_near(subj, s, str(r["deal_date"]), exclude_ids=[r["id"]], exclude_bbls=[r["bbl"]])
+            pred = devsite.structure_per_unit(s, float(r["engine_base_ppbsf"]), m, near)["per_unit"]
+            actual = float(r["comp_metric_value"]) / float(r["comp_metric_sf"])
+            err = math.log(pred / actual)
+            errs.append(abs(err))
+            e_prior.append(abs(math.log(float(r["engine_base_ppbsf"]) * params.PRIORS[s] / actual)))
+            e_level.append(abs(math.log(float(r["engine_base_ppbsf"]) * level / actual)))
+            per.append({"id": r["id"], "address": r["address"], "nta_code": r["nta_code"], "deal_date": str(r["deal_date"]),
+                        "actual": round(actual, 2), "predicted": round(pred, 2), "log_error": round(err, 3), "fit_weight": float(r["fit_weight"])})
+        med = lambda xs: round(statistics.median(xs), 3) if xs else None  # noqa: E731
+        out[s] = {"n": len(rows), "median_abs_log_error": med(errs), "suggested_band_log": round(1.4826 * statistics.median(errs), 3) if errs else None, "prior_only": med(e_prior), "manhattan_level_only": med(e_level),
+                  "within_25pct": round(sum(1 for e in errs if e < math.log(1.25)) / len(errs), 2) if errs else None, "rows": per}
+        log(f"  backtest {s}: n={len(rows)} median |log err| model {out[s]['median_abs_log_error']} vs prior {out[s]['prior_only']}"
+            f" vs Manhattan level {out[s]['manhattan_level_only']}, within 25%: {out[s]['within_25pct']}")
+    db.run("INSERT INTO calibration_batches (created_by, kind, summary) VALUES ('calibrate_v2','backtest',%s) RETURNING id",
+           (db.J({k: {kk: vv for kk, vv in v.items()} for k, v in out.items()}),))
+    return out
+
+
+def run_all(who: str = "calibrate_v2", log=print) -> dict:
+    log("1/4 fee NTA multiples ...")
+    fee = calibrate_fee(who, log=log)
+    log("2/4 structure comps backfill ...")
+    bf = backfill_structure(who, log=log)
+    log("3/4 structure multiples ...")
+    st = calibrate_structures(who, log=log)
+    log("4/4 backtest ...")
+    bt = backtest_structures(log=log)
+    return {"fee": fee, "backfill": bf, "structures": st, "backtest": {k: {kk: vv for kk, vv in v.items() if kk != "rows"} for k, v in bt.items()}}
+
+
+if __name__ == "__main__":
+    import json
+    db.pool.open()
+    print(json.dumps(run_all(), indent=1, default=str))

@@ -14,6 +14,6 @@ RUN pip install --no-cache-dir -r api/requirements.txt
 COPY api api
 COPY db db
 COPY --from=web /web/dist web/dist
-ENV LOTWISE_BASE_PATH=/lotwise LOTWISE_COOKIE_SECURE=1 LOTWISE_STAGE=skeleton
+ENV LOTWISE_BASE_PATH=/lotwise LOTWISE_COOKIE_SECURE=1 LOTWISE_STAGE=final_simple
 WORKDIR /app/api
 CMD ["sh", "-c", "uvicorn lotwise.main:app --host 0.0.0.0 --port ${PORT:-8000} --proxy-headers"]
