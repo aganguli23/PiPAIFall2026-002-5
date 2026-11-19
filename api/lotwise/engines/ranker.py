@@ -1,10 +1,7 @@
-"""The comp picker slot.
+"""The comp picker slot (final_simple).
 
-Baseline (live now): a hand-weighted similarity score. Trained (your next step): a CatBoost ranker trained by
-models/train_comp_ranker.py and exported as pure Python (CatBoost `format="python"`), so the e2-micro needs no
-CatBoost install. Drop the exported file at api/lotwise/model_store/comp_ranker.py, activate it in model_registry
-(kind='trained'), restart the API — valuations switch over with no other code change."""
-import importlib
+Live: SimpleRanker (regression weights over comp-vs-site differences, models/train_simple_picker.py) when it is active in
+model_registry, else the hand-weighted BaselineRanker. RandomRanker is the evaluation baseline only."""
 import math
 
 from .. import db
@@ -61,17 +58,6 @@ class RandomRanker:
         return [self.rng.random() for _ in cands]
 
 
-class TrainedRanker:
-    kind = "trained"
-
-    def __init__(self, module, version: str):
-        self.module, self.version, self.name = module, version, "comp_ranker"
-
-    def score(self, cands: list[dict]) -> list[float]:
-        # CatBoost python export exposes apply_catboost_model(float_features) for a single row.
-        return [float(self.module.apply_catboost_model([c["features"][k] for k in FEATURES])) for c in cands]
-
-
 _cache: dict = {}
 
 
@@ -79,17 +65,6 @@ def get_ranker():
     row = db.one("SELECT version, kind, active FROM model_registry WHERE name = 'comp_ranker'")
     if row and row["active"] and row["kind"] == "simple" and simple_model():
         return SimpleRanker(simple_model())
-    if row and row["active"] and row["kind"] == "trained":
-        key = row["version"]
-        if key not in _cache:
-            try:
-                mod = importlib.import_module("lotwise.model_store.comp_ranker")
-                importlib.reload(mod)
-                _cache.clear()
-                _cache[key] = TrainedRanker(mod, key)
-            except Exception:                                   # model file missing or broken -> stay on baseline
-                return BaselineRanker()
-        return _cache[key]
     return BaselineRanker()
 
 

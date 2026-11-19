@@ -39,7 +39,7 @@ function Overview() {
       <div className="facts">{Object.entries(s).map(([k, v]) => <div key={k}>{label(k)}<b>{num(v)}</b></div>)}</div>
       <h4>Your next steps</h4>
       <ol>
-        <li>Train the comp picker on the Mac (<code>models/train_comp_ranker.py</code>, see <code>models/README.md</code>), then redeploy.</li>
+        <li>Retrain the comp picker on the Mac (<code>models/train_simple_picker.py</code>, see <code>models/README.md</code>), then redeploy.</li>
         <li>Review the ground-lease and air-rights queues (mark yes/no, enter price and SF from the document) and add traded.co / The Real Deal deals under Press deals.</li>
         <li>Reverse-value each verified deal in the Calibration workbench (fee, ground lease, air rights) and run the batch on sold development sites.</li>
         <li>Set NTA multiples from the per-NTA summary and the two structure factors; promote verified deals to structure comps.</li>

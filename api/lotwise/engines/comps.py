@@ -10,7 +10,7 @@ from ..property_lookup import haversine_m
 
 FAMILY = {"R": "Residential", "C": "Commercial", "M": "Manufacturing"}
 
-# Feature order is the contract between the live ranker and models/train_comp_ranker.py.
+# Feature order is the contract between the live picker and models/train_simple_picker.py (PAIR picks 13 of these).
 # v2 (comp universe v2): + frontage, permit timing, vacant at sale, neighborhood price level, and the lot-profile PCA
 # (hundreds of PLUTO / zoning / Census / amenity / context factors compressed; |subject - candidate| per component).
 N_PC = 40

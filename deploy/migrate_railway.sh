@@ -7,7 +7,7 @@ set -euo pipefail
 LOCALDB="${1:-lotwise_simple}"
 APP=/Users/aganguli/Desktop/WebAppDev/lotwise/final_simple
 FORK="${FORK_DIR:?set FORK_DIR to the linked fork checkout}"
-PG=/opt/homebrew/opt/postgresql@15/bin
+PG=/opt/homebrew/opt/libpq/bin   # client tools must be at least the server version (Railway runs Postgres 18)
 TABLES=(dev_site_sales comp_features structure_comps nta_adjacency nta_multiples nta_multiple_history structure_factors
         nta_structure_multiples calibration_batches ref_grid ref_points ref_precinct_crime ref_edesig ref_acs_tract lot_profiles
         model_registry far_lookup nta_2020 subway_stations ped_counts market_index)

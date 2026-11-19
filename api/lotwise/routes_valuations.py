@@ -2,14 +2,12 @@ from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import Response
 from pydantic import BaseModel
 
-from . import auth, db, engines, referrals
+from . import auth, db, engines
 from .reports import build_pdf
 from .routes_intake import store_devsite
 
 router = APIRouter(prefix="/api/valuations", tags=["valuations"])
 
-PARTNER_TYPES = ["listing_broker", "appraiser", "valuation_firm", "attorney", "surveyor", "photographer", "expediter",
-                 "zoning_consultant"]
 
 
 def _valuation(vid: int, user: dict) -> dict:
@@ -117,33 +115,3 @@ def override_comps(vid: int, body: Overrides, user: dict = Depends(auth.current_
     r["explanation"]["overrides"] = {"parent_id": vid, "removed": removed, "added": added, "removed_structure": s_removed}
     new_id = store_devsite(v["user_id"], v["intake_session_id"], v["inputs"], v["subject"], r)
     return {"ok": True, "valuation_id": new_id, "value": r["value"], "previous_value": float(v["value"] or 0)}
-
-
-class OptIn(BaseModel):
-    partner_types: list[str]
-
-
-@router.post("/{vid}/referrals")
-def referral_optin(vid: int, body: OptIn, user: dict = Depends(auth.current_user)):
-    v = _valuation(vid, user)
-    types = [t for t in body.partner_types if t in PARTNER_TYPES]
-    if not types:
-        raise HTTPException(400, "Pick at least one type of professional")
-    optin = db.run("INSERT INTO referral_optins (user_id, valuation_id, partner_types) VALUES (%s,%s,%s) RETURNING id",
-                   (user["id"], vid, types))
-    structures = [x for x in [v["structure"]] if x] or (v["inputs"] or {}).get("sale_structures") or ["fee"]
-    matches, version, empty = [], None, []
-    for t in types:
-        found, version = referrals.match(v["subject"] or {}, structures, t)
-        if not found:
-            empty.append(t)
-        for p in found:
-            db.run("INSERT INTO referral_handoffs (optin_id, partner_id, score, reasons) VALUES (%s,%s,%s,%s)",
-                   (optin["id"], p["id"], p["score"], p["reasons"]))
-            matches.append(p)
-    return {"optin_id": optin["id"], "matcher": version, "matches": matches, "no_partners_yet": empty}
-
-
-@router.get("/meta/partner-types")
-def partner_types():
-    return PARTNER_TYPES

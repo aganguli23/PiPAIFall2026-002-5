@@ -5,7 +5,7 @@
 # 2. replaces the data of the comp/calibration/reference tables with the local ones (pg_dump --data-only)
 set -euo pipefail
 ROOT=/Users/aganguli/Desktop/WebAppDev
-APP="$ROOT/lotwise/app"
+APP="$ROOT/lotwise/final_simple"
 LOCALDB="${1:-lotwise}"
 VM=basic-test-web; ZONE=us-east1-b; PROJECT=rc-connect-page
 TABLES=(dev_site_sales comp_features structure_comps nta_adjacency nta_multiples nta_multiple_history structure_factors

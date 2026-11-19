@@ -1,1 +1,2 @@
-"""Trained model exports land here (e.g. comp_ranker.py from models/train_comp_ranker.py). Pure Python, no CatBoost needed."""
+"""Trained model files: simple_picker.json (k-means segments + regression weights, models/train_simple_picker.py)
+and profile_vocab.json (lot profile columns)."""
