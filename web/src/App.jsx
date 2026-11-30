@@ -18,7 +18,7 @@ export default function App() {
   }, []);
   const logout = async () => {
     await api.post("/auth/logout");
-    setUser(null);
+    setUser(await api.get("/auth/me").catch(() => null));   // sign-in off: back to a guest account
     nav("/");
   };
   if (user === undefined) return <div className="center muted">Loading…</div>;
@@ -30,7 +30,7 @@ export default function App() {
         <nav>
           {user && <Link to="/">My valuations</Link>}
           {user?.role === "admin" && <Link to="/admin">Team admin</Link>}
-          {user && <button className="link" onClick={logout}>Sign out ({user.username || user.email})</button>}
+          {user && !user.guest && <button className="link" onClick={logout}>Sign out ({user.username || user.email})</button>}
         </nav>
       </header>
       <main>
@@ -38,6 +38,8 @@ export default function App() {
           <Route path="/" element={user ? <Home /> : <Auth />} />
           <Route path="/intake/:sid" element={user ? <Intake /> : <Navigate to="/" />} />
           <Route path="/results/:vid" element={user ? <Results /> : <Navigate to="/" />} />
+          {/* sign-in is off for sellers (guest accounts); the team signs in here for Team admin */}
+          <Route path="/signin" element={user && !user.guest ? <Navigate to="/" /> : <Auth />} />
           <Route path="/admin/*" element={user?.role === "admin" ? <Admin /> : <Navigate to="/" />} />
           <Route path="*" element={<Navigate to="/" />} />
         </Routes>

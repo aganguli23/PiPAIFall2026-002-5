@@ -35,3 +35,8 @@ BASE_PATH = os.environ.get("LOTWISE_BASE_PATH", "/lotwise")
 COOKIE_PATH = os.environ.get("LOTWISE_COOKIE_PATH", BASE_PATH or "/")
 TC_VERSION = "2026-11-draft1"
 APP_STAGE = os.environ.get("LOTWISE_STAGE", "final_simple")
+
+# Temporarily off: no sign-in for sellers (each browser gets a guest account) and no AI chat (straight to the form).
+# The sign-in, chat and voice code stays in place; set these to 1 to turn them back on.
+LOGIN_REQUIRED = os.environ.get("LOTWISE_LOGIN_REQUIRED", "0") == "1"
+AI_CHAT = os.environ.get("LOTWISE_AI_CHAT", "0") == "1"

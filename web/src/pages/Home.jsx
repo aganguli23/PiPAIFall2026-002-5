@@ -1,11 +1,13 @@
 import { useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { api, label, money } from "../api.js";
+import { useUser } from "../App.jsx";
 
 export default function Home() {
   const [rows, setRows] = useState([]);
   const [busy, setBusy] = useState(false);
   const nav = useNavigate();
+  const ai = useUser()?.user?.features?.ai_chat;   // AI chat and voice are set aside for now: straight to the form
   const [drafts, setDrafts] = useState([]);
   const [saved] = useState(() => new URLSearchParams(location.search).get("saved") === "1");
   useEffect(() => {
@@ -19,7 +21,7 @@ export default function Home() {
     setErr("");
     try {
       const s = await api.post("/intake/sessions", { mode });
-      nav(`/intake/${s.id}`);
+      nav(mode === "form" ? `/intake/${s.id}?form=1` : `/intake/${s.id}`);
     } catch (x) {
       setErr(x.message);
       setBusy(false);
@@ -40,12 +42,19 @@ export default function Home() {
     <div className="page">
       <section className="card start">
         <h2>Start a valuation</h2>
+        {ai ? <>
         <p>The assistant asks a few questions about your property and fills in the form for you. You review everything before
           anything is valued.</p>
         <div className="row">
           <button className="primary" disabled={busy} onClick={() => start("chat")}>Chat with the assistant</button>
           <button className="secondary" disabled={busy} onClick={() => start("voice")}>Talk by voice</button>
         </div>
+        </> : <>
+        <p>Answer a few questions about your property. You review everything before anything is valued.</p>
+        <div className="row">
+          <button className="primary" disabled={busy} onClick={() => start("form")}>Start a valuation</button>
+        </div>
+        </>}
         {err && <div className="error">{err}</div>}
       </section>
       {saved && <div className="saved-note">Saved. You can finish anytime from "In progress" below.</div>}

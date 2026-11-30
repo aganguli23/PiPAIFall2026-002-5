@@ -6,6 +6,7 @@ import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { api, num } from "../api.js";
 import ChatSheet, { gateMet } from "./ChatSheet.jsx";
 import FieldForm from "./FieldForm.jsx";
+import { useUser } from "../App.jsx";
 
 const unlockKey = (sid) => `lotwise-form-unlocked-${sid}`;
 const wasUnlocked = (sid) => { try { return localStorage.getItem(unlockKey(sid)) === "1"; } catch { return false; } };
@@ -16,6 +17,7 @@ export default function Intake() {
   const nav = useNavigate();
   const [q] = useSearchParams();
   const saveExit = () => nav("/?saved=1");
+  const ai = useUser()?.user?.features?.ai_chat;   // AI chat is set aside for now: the form only
   const [schema, setSchema] = useState(null);
   const [s, setS] = useState(null);
   const [chat, setChat] = useState(true);
@@ -28,7 +30,7 @@ export default function Intake() {
     api.get("/intake/schema").then(setSchema);
     api.get(`/intake/sessions/${sid}`).then((v) => {
       setS(v);
-      const u = q.get("form") === "1" || v.status === "submitted" || v.status === "review" || wasUnlocked(sid) || gateMet(v.transcript);
+      const u = !ai || q.get("form") === "1" || v.status === "submitted" || v.status === "review" || wasUnlocked(sid) || gateMet(v.transcript);
       if (q.get("form") === "1") rememberUnlock(sid);
       setUnlocked(u);
       setChat(!u);
@@ -59,7 +61,7 @@ export default function Intake() {
   const subj = s.subject;
   return (
     <div className="review">
-      {chat && <ChatSheet sid={sid} s={s} setS={setS} schema={schema.fields} skip={schema.skip_token}
+      {ai && chat && <ChatSheet sid={sid} s={s} setS={setS} schema={schema.fields} skip={schema.skip_token}
         autoVoice={s.mode === "voice" && s.transcript.length <= 1} unlocked={unlocked} onUnlock={unlock}
         onClose={() => setChat(false)} onSaveExit={saveExit} />}
       {unlocked && !chat && <>
@@ -67,10 +69,10 @@ export default function Intake() {
         <div className="review-head">
           <div>
             <h2>Your property details</h2>
-            <p className="muted small">Filled in from your conversation. Edit anything; fields outlined in red still need an answer.</p>
+            <p className="muted small">{ai ? "Filled in from your conversation. Edit anything; fields outlined in red still need an answer." : "Fill in each field. Fields outlined in red still need an answer."}</p>
           </div>
           <div className="row">
-            <button className="secondary" onClick={() => setChat(true)}>💬 Back to chat</button>
+            {ai && <button className="secondary" onClick={() => setChat(true)}>💬 Back to chat</button>}
             <button className="secondary" onClick={saveExit}>Save and finish later</button>
           </div>
         </div>
@@ -98,9 +100,9 @@ export default function Intake() {
           </button>
         </div>
       </section>
-      <button className="ims-fab" onClick={() => setChat(true)} aria-label="Open chat">
+      {ai && <button className="ims-fab" onClick={() => setChat(true)} aria-label="Open chat">
         <svg viewBox="0 0 24 24"><path d="M12 3C6.5 3 2 6.8 2 11.5c0 2.4 1.2 4.6 3.1 6.1L4.5 21l3.9-2c1.1.3 2.3.5 3.6.5 5.5 0 10-3.8 10-8.5S17.5 3 12 3z" /></svg>
-      </button>
+      </button>}
       </>}
     </div>
   );

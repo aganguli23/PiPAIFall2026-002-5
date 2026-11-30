@@ -2,7 +2,9 @@ from fastapi import APIRouter, Cookie, Depends, HTTPException, Request, Response
 from pydantic import BaseModel
 
 from . import auth, db, usage
-from .config import COOKIE_PATH, COOKIE_SECURE
+import secrets
+
+from .config import AI_CHAT, COOKIE_PATH, COOKIE_SECURE, LOGIN_REQUIRED
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
 
@@ -60,5 +62,17 @@ def logout(resp: Response, lotwise_session: str | None = Cookie(default=None)):
 
 
 @router.get("/me")
-def me(user: dict = Depends(auth.current_user)):
-    return user
+def me(resp: Response, lotwise_session: str | None = Cookie(default=None)):
+    """The signed-in user. While sign-in is off (LOGIN_REQUIRED=0) a browser with no session gets a guest seller account
+    and a cookie, so valuations still belong to someone and "My valuations" works per browser."""
+    user = auth.user_for_token(lotwise_session)
+    if not user:
+        if LOGIN_REQUIRED:
+            raise HTTPException(401, "Not signed in")
+        g = db.run("""INSERT INTO users (full_name, role, password_hash) VALUES ('Guest', 'seller', %s) RETURNING id""",
+                   (auth.hash_password(secrets.token_urlsafe(24)),))
+        token = auth.new_session(g["id"])
+        _set_cookie(resp, token)
+        user = auth.user_for_token(token)
+    return {**user, "guest": user["role"] == "seller" and not user.get("email"),
+            "features": {"login_required": LOGIN_REQUIRED, "ai_chat": AI_CHAT}}
