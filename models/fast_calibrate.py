@@ -226,8 +226,8 @@ def _init(A, cfg, mults, lm=None):
         lm = lotmult.model()
     if "x" not in A:
         A["x"] = [lotmult.raw_x(r) for r in A["rows"]]
-    lotf = np.array([lotmult.factor(r, lm) for r in A["rows"]]) if lm else np.ones(len(A["rows"]))
-    G.update({"A": A, "cfg": cfg, "mults": mults, "levels": {}, "lotf": lotf})
+    lotf = np.ones(len(A["rows"]))            # no multiple on land $/BSF (2026-12-03): comps count at their own $/BSF
+    G.update({"A": A, "cfg": cfg, "mults": {}, "levels": {}, "lotf": lotf})
     G["scorer"], _ = make_scorer()
 
 
@@ -295,28 +295,13 @@ def main():
         raise SystemExit("fast path disagrees with the live engine: not writing anything")
     if a.check_only:
         return
-    who = "fast_calibrate"
-    before_m = {r["nta_code"]: float(r["multiple"]) for r in db.all("SELECT nta_code, multiple FROM nta_multiples")}
-    for it in range(a.iterations):
-        t = time.time()
-        res = K.fee_multiples_from(fee_implied_fast(A, 2018, "2025-01-01", a.workers))
-        K.write_fee_multiples(res, who, f"holdout fit iteration {it + 1}")
-        print(f"  holdout fit iteration {it + 1} ({time.time() - t:.1f}s)", flush=True)
+    # No multiple on land $/BSF (2026-12-03): retire the old fee multiples, then report the comps-only $/BSF error on
+    # 2025-26 sales as a check (the comps' weighted average against the actual sale).
+    ret = K.retire_fee_multiples("fast_calibrate")
     test = fee_implied_fast(A, 2025, None, a.workers)
-    holdout = {"sales": len(test), "error_uncalibrated": K.fee_error(test, {}),
-               "error_calibrated": K.fee_error(test, res)}
-    print(f"  fee holdout (2025-26, n={holdout['sales']}): {holdout['error_uncalibrated']} -> {holdout['error_calibrated']}", flush=True)
-    for it in range(a.iterations):
-        t = time.time()
-        impl = fee_implied_fast(A, 2018, None, a.workers)
-        res = K.fee_multiples_from(impl)
-        K.write_fee_multiples(res, who, f"MVP v1 calibration iteration {it + 1} ({len(impl)} sales)")
-        print(f"  fee iteration {it + 1}: {len(impl)} sales ({time.time() - t:.1f}s)", flush=True)
-    b = db.run("INSERT INTO calibration_batches (created_by, kind, summary, before, after) VALUES (%s,'fee_nta',%s,%s,%s) RETURNING id",
-               (who, db.J({"sales": len(impl), "holdout": holdout, "seconds": round(time.time() - t0)}), db.J(before_m),
-                db.J({k: v["multiple"] for k, v in res.items() if not k.startswith("_")})))
-    print(json.dumps({"batch_id": b["id"], "holdout": holdout, "total_seconds": round(time.time() - t0)}, indent=1))
-
+    err = round(statistics.median(abs(x["log_implied"]) for x in test), 4) if test else None
+    print(f"  fee comps-only check (2025-26, n={len(test)}): median |log error| {err}", flush=True)
+    print(json.dumps({"retired": ret, "check_sales": len(test), "median_abs_log_error": err, "total_seconds": round(time.time() - t0)}, indent=1))
 
 if __name__ == "__main__":
     main()

@@ -47,16 +47,22 @@ def scaled_icar_cov(K: int, edges: list[tuple[int, int]]) -> np.ndarray:
     return R
 
 
-def fit(y: np.ndarray, X: np.ndarray, area: np.ndarray, K: int, edges: list[tuple[int, int]], beta_sd: float = 1.0) -> dict:
+def fit(y: np.ndarray, X: np.ndarray, area: np.ndarray, K: int, edges: list[tuple[int, int]], beta_sd: float = 1.0,
+        b0_sd: float = 10.0, pc_sigma_u: float = 0.5, w: np.ndarray | None = None) -> dict:
+    """b0_sd: prior sd of the intercept around 0 (small = stay near the default); pc_sigma_u: P(sigma_u > pc_sigma_u) = 0.01;
+    w: observation weights (noise variance sigma_e^2 / w_i)."""
     n, p = X.shape
     R = scaled_icar_cov(K, edges)
+    sw = np.sqrt(w) if w is not None else np.ones(n)
     H = np.zeros((n, 1 + p + K))
     H[:, 0] = 1.0
     H[:, 1:1 + p] = X
     H[np.arange(n), 1 + p + area] = 1.0
-    HtH, Hty, yy = H.T @ H, H.T @ y, float(y @ y)
-    lam = -math.log(0.01) / 0.5                                      # PC prior rate on sigma_u
-    P_fix = np.diag([1 / 10.0 ** 2] + [1 / beta_sd ** 2] * p)        # vague intercept, weak ridge on beta
+    Hw, yw = H * sw[:, None], y * sw
+    HtH, Hty, yy = Hw.T @ Hw, Hw.T @ yw, float(yw @ yw)
+    logw = float(np.sum(np.log(sw ** 2)))
+    lam = -math.log(0.01) / pc_sigma_u                               # PC prior rate on sigma_u
+    P_fix = np.diag([1 / b0_sd ** 2] + [1 / beta_sd ** 2] * p)       # intercept around 0, ridge on beta
 
     def parts(h):
         se, su, rho = math.exp(h[0]), math.exp(h[1]), 1 / (1 + math.exp(-h[2]))
@@ -71,7 +77,7 @@ def fit(y: np.ndarray, X: np.ndarray, area: np.ndarray, K: int, edges: list[tupl
         resid2 = yy - 2 * m @ Hty + m @ HtH @ m
         _, logdet_P0u = np.linalg.slogdet(Pu)
         logdet_P0 = logdet_P0u + float(np.sum(np.log(np.diag(P_fix))))
-        loglik = (-0.5 * n * math.log(2 * math.pi * se ** 2) - 0.5 * resid2 / se ** 2 - 0.5 * m @ P0 @ m
+        loglik = (-0.5 * n * math.log(2 * math.pi * se ** 2) + 0.5 * logw - 0.5 * resid2 / se ** 2 - 0.5 * m @ P0 @ m
                   + 0.5 * logdet_P0 - float(np.sum(np.log(np.diag(L)))))
         # log priors on the working scale (Jacobians included): PC on sigma_u, uniform rho, half-normal(1) on sigma_e
         lp = (math.log(lam) - lam * su + h[1]) + (math.log(rho) + math.log(1 - rho)) + (-0.5 * se ** 2 + h[0])

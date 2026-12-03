@@ -40,14 +40,48 @@ def structure_factor(structure: str) -> tuple[float, bool]:
     return (float(row["factor"]), bool(row["is_placeholder"])) if row else (1.0, True)
 
 
-def structure_multiple(nta_code: str | None, structure: str) -> tuple[float, dict]:
-    """Calibrated multiple for a structure in an NTA. Falls back to the Manhattan + Brooklyn level, then the broker prior."""
+# final_simple: hard caps on every structure multiple (air rights 20-75% of land $/BSF, ground lease 2-10% of land value).
+STRUCTURE_CAPS = {"air_rights": (0.20, 0.75), "ground_lease": (0.02, 0.10)}
+_SLOT: dict = {}
+
+
+def reset_structure_cache():
+    _SLOT.clear()
+
+
+def structure_lot_model(structure: str) -> dict | None:
+    if structure not in _SLOT:
+        row = db.one("SELECT metrics FROM model_registry WHERE name = %s AND active", (f"structure_lot_{structure}",))
+        _SLOT[structure] = (row or {}).get("metrics") or None
+    return _SLOT[structure]
+
+
+def apply_structure_lot(mult: float, x: list, lm: dict | None, structure: str) -> float:
+    """Area multiple x the lot part exp(x . beta) of the linear model, clipped to STRUCTURE_CAPS."""
+    import math
+    from .lotmult import standardize
+    if lm and lm.get("beta") and x is not None:
+        mult *= math.exp(sum(b * v for b, v in zip(lm["beta"], standardize(x, lm))))
+    lo, hi = STRUCTURE_CAPS[structure]
+    return min(hi, max(lo, mult))
+
+
+def structure_multiple(nta_code: str | None, structure: str, subject: dict | None = None) -> tuple[float, dict]:
+    """The structure multiple: land $/BSF -> air rights price per SF, or land value -> ground lease year-1 rent. The broker
+    default (air rights 0.50, ground lease 0.04) shifted by the real deals: the NTA part from nta_structure_multiples and,
+    when the subject lot is given, the lot part (ridge linear regression on lot features), clipped to STRUCTURE_CAPS.
+    Falls back to the fitted level, then the default."""
+    from .lotmult import raw_x
     row = db.one("SELECT multiple, n_comps, eff_weight, spread, prior FROM nta_structure_multiples WHERE nta_code = %s AND structure = %s",
                  (nta_code, structure))
+    lm = structure_lot_model(structure)
+    x = raw_x(subject) if subject else None
     if row:
-        return float(row["multiple"]), {"kind": "nta", "n_comps": row["n_comps"], "eff_weight": float(row["eff_weight"] or 0),
-                                        "spread": float(row["spread"]) if row["spread"] is not None else None}
+        m = float(row["multiple"])
+        return apply_structure_lot(m, x, lm, structure), {
+            "kind": "nta", "n_comps": row["n_comps"], "eff_weight": float(row["eff_weight"] or 0),
+            "spread": float(row["spread"]) if row["spread"] is not None else None, "area_multiple": m}
     sf, placeholder = structure_factor(structure)
     if not placeholder:
-        return sf, {"kind": "level", "n_comps": 0, "eff_weight": 0.0, "spread": None}
+        return apply_structure_lot(sf, x, lm, structure), {"kind": "level", "n_comps": 0, "eff_weight": 0.0, "spread": None}
     return PRIORS[structure], {"kind": "prior", "n_comps": 0, "eff_weight": 0.0, "spread": None}

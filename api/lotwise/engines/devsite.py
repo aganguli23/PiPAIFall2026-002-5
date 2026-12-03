@@ -97,12 +97,10 @@ def base_ppbsf(chosen: list[dict]) -> dict:
     """Score-weighted geometric mean of NTA-normalized comp $/BSF, plus its spread (log sd)."""
     if not chosen:
         return {"base": 0.0, "spread": None}
-    mults = params.nta_multiples()
-    lm = lotmult.model()
     weights = softmax_weights([c["score"] for c in chosen])
     logs = []
     for c, w in zip(chosen, weights):
-        m = (mults.get(c.get("nta_code"), 1.0) or 1.0) * lotmult.factor(c, lm)   # the comp lot's fee multiple
+        m = 1.0                                   # no multiple on land $/BSF: comps count at their own $/BSF
         c["comp_ppbsf"] = float(c["price_per_bsf"])
         c["comp_nta_multiple"] = m
         c["normalized_ppbsf"] = c["comp_ppbsf"] / m
@@ -118,12 +116,10 @@ def fee_ppbsf(subject: dict, as_of: str | None = None, exclude_sale_ids=(), add_
     """The engine's fee $/BSF for a lot on a date: what calibration and every structure build on."""
     chosen, meta = pick_comps(subject, as_of, exclude_sale_ids, add_sale_ids, exclude_bbl=exclude_bbl)
     b = base_ppbsf(chosen)
-    area_mult, nta_placeholder = params.nta_multiple(subject.get("nta_code"))
-    lot_factor = lotmult.factor(subject)
-    nta_mult = area_mult * lot_factor          # the subject lot's fee multiple: area part x lot part (BYM2)
-    return {"chosen": chosen, "meta": meta, "base": b["base"], "spread": b["spread"], "nta_multiple": nta_mult,
-            "area_multiple": area_mult, "lot_factor": round(lot_factor, 4),
-            "nta_placeholder": nta_placeholder, "fee_ppbsf": b["base"] * nta_mult}
+    # Land $/BSF is the comps' weighted average itself: no multiple is applied to it (2026-12-03, user rule). The only
+    # multiples are the air rights and ground lease conversion factors, applied after (params.structure_multiple).
+    return {"chosen": chosen, "meta": meta, "base": b["base"], "spread": b["spread"], "nta_multiple": 1.0,
+            "nta_placeholder": False, "fee_ppbsf": b["base"]}
 
 
 # ---------------------------------------------------------------- structure comps
@@ -220,27 +216,26 @@ def value_devsite(subject: dict, structures: list[str], as_of: str | None = None
         steps = [
             {"key": "comps", "label": f"Comps base: {len(chosen)} fee sales from the last {meta['window_years']:g} years",
              "value": round(f["base"], 2), "unit": "$/BSF",
-             "note": "Weighted average of the comps' $/BSF after removing each comp's own neighborhood premium."},
-            {"key": "nta", "label": "Neighborhood multiple", "value": round(f["nta_multiple"], 4), "unit": "x",
-             "note": "Calibrated from sold development sites in this NTA and its neighbors." if not f["nta_placeholder"]
-                     else "Not calibrated yet for this NTA (1.0)."},
-            {"key": "fee_ppbsf", "label": "Fee land value", "value": round(f["fee_ppbsf"], 2), "unit": "$/BSF"},
+             "note": "Weighted average of the comps' $/BSF, weighted by how similar each comp is to this lot."},
+            {"key": "fee_ppbsf", "label": "Land value", "value": round(f["fee_ppbsf"], 2), "unit": "$/BSF"},
         ]
         mult, msrc, sway, near, qty, qty_label, qty_src, unit = 1.0, {"kind": "fee"}, 0.0, [], bsf, "Buildable SF", "zoning", "total"
         per_unit = f["fee_ppbsf"]
         if s != "fee":
-            mult, msrc = params.structure_multiple(subject.get("nta_code"), s)
+            mult, msrc = params.structure_multiple(subject.get("nta_code"), s, subject)
             near = structure_comps_near(subject, s, as_of, exclude_ids=exclude_structure_ids, exclude_bbls=[subject.get("bbl")])
             su = structure_per_unit(s, f["fee_ppbsf"], mult, near)
             per_unit, sway = su["per_unit"], (su["per_unit"] / su["anchor"] - 1) if su["anchor"] else 0.0
-            src_note = {"nta": f"Calibrated from {msrc['n_comps']} real deals in this NTA, its neighbors and the broker prior.",
-                        "level": "Manhattan and Brooklyn level (no deals in or near this NTA).",
-                        "prior": "Broker prior (calibration pending)."}[msrc["kind"]]
+            dflt = "50% of land $/BSF" if s == "air_rights" else "4% of land value a year"
+            src_note = {"nta": f"Converts land value to this structure. Default {dflt}, shifted by the real deals in and near this "
+                               f"NTA ({msrc['n_comps']} here) and this lot's size, density and transit (linear regression), capped at {'20-75%' if s == 'air_rights' else '2-10%'}.",
+                        "level": f"Default {dflt}, shifted by the Manhattan and Brooklyn deals (none in or near this NTA).",
+                        "prior": f"Default {dflt} (calibration pending)."}[msrc["kind"]]
             unit_word = "$/rights SF" if s == "air_rights" else "$/BSF per year"
             steps.append({"key": "multiple", "value": round(mult, 4), "unit": "x", "note": src_note,
-                          "label": "Air rights multiple (share of fee land value)" if s == "air_rights"
-                                   else "Ground lease multiple (year-1 rent as a share of fee land value)"})
-            steps.append({"key": "anchor", "label": "Model estimate (fee land value x multiple)", "value": round(su["anchor"], 2),
+                          "label": "Air rights multiple (air rights price per SF as a share of land $/BSF)" if s == "air_rights"
+                                   else "Ground lease multiple (year-1 rent as a share of land value)"})
+            steps.append({"key": "anchor", "label": "Model estimate (land $/BSF x multiple)", "value": round(su["anchor"], 2),
                           "unit": unit_word})
             if near:
                 steps.append({"key": "comps_geo", "label": f"Nearby {LABEL[s].lower()} deals ({len(near)} within 1 mile, 2 years)",
@@ -268,8 +263,6 @@ def value_devsite(subject: dict, structures: list[str], as_of: str | None = None
                                "unused": "Buildable SF minus the floor area already built."}[qty_src]})
         steps.append({"key": "result", "label": "Year-1 ground rent" if unit == "per_year" else "Value", "value": round(value),
                       "unit": "$/yr" if unit == "per_year" else "$"})
-        if f["nta_placeholder"]:
-            w.append("Neighborhood multiple is not calibrated yet for this NTA.")
         band = _band(fee_spread, s, len(near))
         confidence = max(0.05, min(0.95, 1 - band * 1.1 - min(med_km, 5) * 0.04 - (0.15 if len(chosen) < 5 else 0)
                                        - (0.1 if s != "fee" and msrc["kind"] != "nta" else 0)))
@@ -280,9 +273,9 @@ def value_devsite(subject: dict, structures: list[str], as_of: str | None = None
             "confidence": round(confidence, 2), "comps": chosen,
             "versions": {"engine": "devsite-v2", **meta},
             "explanation": {
-                "formula": {"fee": "comps $/BSF x NTA multiple x buildable SF",
-                            "air_rights": "fee $/BSF x air rights multiple x (1 + sway) x rights SF",
-                            "ground_lease": "fee $/BSF x ground lease multiple x (1 + sway) x buildable SF"}[s],
+                "formula": {"fee": "comps $/BSF x buildable SF",
+                            "air_rights": "land $/BSF x air rights multiple x (1 + sway) x rights SF",
+                            "ground_lease": "land $/BSF x ground lease multiple x (1 + sway) x buildable SF"}[s],
                 "steps": steps, "fee_ppbsf": round(f["fee_ppbsf"], 2), "bsf": bsf, "quantity_sf": round(qty),
                 "quantity_source": qty_src, "multiple_source": msrc, "spread_log": round(fee_spread, 3), "band_log": round(band, 3),
                 "median_comp_km": med_km, "warnings": w, "window_years": meta["window_years"],

@@ -132,10 +132,14 @@ def promote_run(rid: int, admin: dict = Depends(auth.require_admin)):
 # ---------- NTA multiples & structure factors ----------
 @router.get("/nta-multiples")
 def nta_multiples():
-    return db.all("""SELECT n.nta_code, n.nta_name, n.borough, m.multiple, m.comp_count, m.spread, m.approved_by, m.updated_at,
-                            m.notes, m.is_placeholder,
-                            (SELECT count(*) FROM dev_site_sales s WHERE s.nta_code = n.nta_code AND s.usable_for_model) AS sales_in_nta
-                     FROM nta_2020 n LEFT JOIN nta_multiples m USING (nta_code) ORDER BY n.borough, n.nta_name""")
+    """Air rights and ground lease multiples by NTA (Manhattan and Brooklyn): the conversion from land $/BSF to air rights
+    $/SF and to year-1 ground rent, fitted from the real deals around the broker defaults. Land $/BSF itself has no multiple."""
+    return db.all("""SELECT n.nta_code, n.nta_name, n.borough,
+                            ar.multiple AS ar_multiple, ar.n_comps AS ar_deals, gl.multiple AS gl_multiple, gl.n_comps AS gl_deals
+                     FROM nta_2020 n
+                     LEFT JOIN nta_structure_multiples ar ON ar.nta_code = n.nta_code AND ar.structure = 'air_rights'
+                     LEFT JOIN nta_structure_multiples gl ON gl.nta_code = n.nta_code AND gl.structure = 'ground_lease'
+                     WHERE n.nta_code LIKE 'MN%%' OR n.nta_code LIKE 'BK%%' ORDER BY n.borough, n.nta_name""")
 
 
 class Multiple(BaseModel):

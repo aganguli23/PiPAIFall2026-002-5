@@ -135,25 +135,22 @@ def fee_error(implied_eval: list[dict], res: dict) -> float:
 
 
 def calibrate_fee(who: str = "calibrate_v2", iterations: int = 3, log=print) -> dict:
+    """No multiple is applied to land $/BSF any more (2026-12-03, user rule): land $/BSF is the comps' weighted average.
+    This step only retires the old fee multiples (all NTAs back to 1.0, the BYM2 lot model off)."""
+    return retire_fee_multiples(who, log=log)
+
+
+def retire_fee_multiples(who: str = "calibrate_v2", log=print) -> dict:
     before = {r["nta_code"]: float(r["multiple"]) for r in db.all("SELECT nta_code, multiple FROM nta_multiples")}
-    # honest check first: fit on sales before 2025, measure on 2025-2026 sales
-    for it in range(iterations):
-        train = fee_implied(2018, before="2025-01-01")
-        res = fee_multiples_from(train)
-        write_fee_multiples(res, who, f"holdout fit iteration {it + 1}")
-    test = fee_implied(2025)
-    holdout = {"sales": len(test), "error_uncalibrated": fee_error(test, {}),
-               "error_calibrated": fee_error(test, res)}
-    log(f"  fee holdout (2025-26 sales, n={holdout['sales']}): median |log error| {holdout['error_uncalibrated']} -> {holdout['error_calibrated']}")
-    for it in range(iterations):
-        impl = fee_implied(2018)
-        res = fee_multiples_from(impl)
-        write_fee_multiples(res, who, f"MVP v1 calibration iteration {it + 1} ({len(impl)} sales)")
-        log(f"  fee iteration {it + 1}: {len(impl)} sales, {sum(1 for v in res.values() if v['n'])} NTAs with own sales")
-    after = {k: v["multiple"] for k, v in res.items()}
+    note = "retired 2026-12-03: no multiple on land $/BSF (the comps' weighted average is the land value)"
+    db.run("""UPDATE nta_multiples SET multiple = 1.0, se = NULL, spread = NULL, comp_count = 0, approved_by = %s, notes = %s,
+              is_placeholder = false, updated_at = now() RETURNING nta_code""", (who, note))
+    db.run("UPDATE model_registry SET active = false, notes = %s WHERE name = 'fee_lot_multiple' RETURNING name", (note,))
+    lotmult.reset()
     b = db.run("INSERT INTO calibration_batches (created_by, kind, summary, before, after) VALUES (%s,'fee_nta',%s,%s,%s) RETURNING id",
-               (who, db.J({"sales": len(impl), "holdout": holdout}), db.J(before), db.J(after)))
-    return {"batch_id": b["id"], "sales": len(impl), "holdout": holdout}
+               (who, db.J({"retired": True, "note": note}), db.J(before), db.J({k: 1.0 for k in before})))
+    log(f"  fee multiples retired: {len(before)} NTAs set to 1.0")
+    return {"batch_id": b["id"], "retired": len(before)}
 
 
 # ---------------------------------------------------------------- 2. structure comps backfill
@@ -175,7 +172,7 @@ def clean_land_ppbsf(r: dict, km: float = 1.5, n_min: int = 5) -> dict | None:
     real development-site sales of nearby land in the same borough, around the deal date. Unit and co-op resales,
     condo lots and sales under 10% of the borough median are left out, and each lot counts once (its median sale), so one
     lot sold piecemeal cannot fill the sample. Looks back 2 years; if that has under n_min lots (the 2016 start of the
-    sales data), the window also takes the year after the deal. Scaled by the lot's NTA multiple like the engine base."""
+    sales data), the window also takes the year after the deal."""
     boro = BOROUGH.get(str(r["bbl"])[:1])
     d = r["deal_date"] if isinstance(r["deal_date"], date) else date.fromisoformat(str(r["deal_date"]))
     for radius in (km, km * 2):
@@ -196,8 +193,7 @@ def clean_land_ppbsf(r: dict, km: float = 1.5, n_min: int = 5) -> dict | None:
             near = [x for x in rows if devsite.haversine_m(float(r["lat"]), float(r["lon"]), float(x["lat"]), float(x["lon"])) <= radius * 1000]
             if len(near) >= n_min:
                 base = statistics.median(float(x["ppbsf"]) for x in near)
-                mult, _ = params.nta_multiple(r.get("nta_code"))
-                return {"land_ppbsf": round(base * mult, 2), "lots": len(near), "km": radius, "months_after": after_months}
+                return {"land_ppbsf": round(base, 2), "lots": len(near), "km": radius, "months_after": after_months}
     return None
 
 
@@ -265,27 +261,85 @@ def backfill_structure(who: str = "calibrate_v2", log=print) -> dict:
 
 
 # ---------------------------------------------------------------- 3. structure multiples by NTA
+def structure_lot_x(r: dict) -> list:
+    return lotmult.raw_x({"bsf": r.get("lot_bsf"), "max_far": r.get("max_far"), "subway_dist_m": r.get("subway_dist_m"),
+                          "zonedist1": r.get("zonedist1"), "mih": r.get("mih")})
+
+
 def structure_multiples_from(rows: list[dict], structure: str, prior_n: float | None = None,
                              neighbor_w: float | None = None) -> tuple[dict, float]:
+    """Air rights / ground lease multiples, plain linear regression (final_simple): the broker default (air rights 50% of
+    land $/BSF, ground lease year-1 rent 4% of land value) shifted by the real deals.
+
+        log(implied / default) = g + x . beta + d_nta + e,     weighted least squares with each deal's fit_weight
+
+    Ridge penalties pull every shift toward the default: g and each d_nta by prior_n pseudo-deals (structure_rules.prior_n:
+    air rights 3, ground lease 12), beta by 10 (standardized lot features). An NTA with no deal of its own takes the
+    deal-weighted average d of its adjacent NTAs (spreading to neighbors), else 0. Every multiple is then clipped to the
+    hard caps params.STRUCTURE_CAPS (air rights 20-75%, ground lease 2-10%) when it is used."""
     cfg = params.setting("structure_rules")
     prior_n = float(cfg["prior_n"][structure]) if prior_n is None else prior_n
-    neighbor_w = float(cfg["neighbor_w"]) if neighbor_w is None else neighbor_w
-    prior = math.log(params.PRIORS[structure])
+    prior = params.PRIORS[structure]
+    lo, hi = params.STRUCTURE_CAPS[structure]
+    codes = sorted(r["nta_code"] for r in db.all("SELECT nta_code FROM nta_2020 WHERE nta_code LIKE 'MN%%' OR nta_code LIKE 'BK%%'"))
+    rows = [r for r in rows if r.get("nta_code") in set(codes)]
+    if not rows:
+        return {c: {"multiple": prior, "n": 0, "eff_weight": 0.0, "spread": None, "prior": prior} for c in codes}, prior
+    Xr = np.array([[np.nan if v is None else float(v) for v in structure_lot_x(r)] for r in rows], dtype=float)
+    mean = np.nan_to_num(np.nanmean(Xr, 0))
+    sd = np.nanstd(Xr, 0)
+    sd[~(sd > 0)] = 1.0
+    Z = np.where(np.isnan(Xr), 0.0, (Xr - mean) / sd)
+    y = np.array([_clip(math.log(float(r["implied_multiple"]) / prior)) for r in rows])
+    w = np.array([float(r["fit_weight"]) for r in rows])
+    own = sorted({r["nta_code"] for r in rows})
+    ia = {c: k for k, c in enumerate(own)}
+    n, p = Z.shape
+    D = np.zeros((n, len(own)))
+    D[np.arange(n), [ia[r["nta_code"]] for r in rows]] = 1.0
+    H = np.hstack([np.ones((n, 1)), Z, D])
+    pen = np.array([prior_n] + [10.0] * p + [prior_n] * len(own))
+    theta = np.linalg.solve(H.T @ (w[:, None] * H) + np.diag(pen), H.T @ (w * y))
+    g, beta, d = float(theta[0]), theta[1:1 + p], theta[1 + p:]
+    resid = y - H @ theta
+    se = math.sqrt(float(np.sum(w * resid ** 2) / max(1.0, np.sum(w))))
     adj = _adjacency()
-    by = defaultdict(list)
+    w_by, n_by = defaultdict(float), defaultdict(int)
     for r in rows:
-        by[r["nta_code"]].append((prior + _clip(math.log(float(r["implied_multiple"])) - prior), float(r["fit_weight"])))
-    allpts = [p for v in by.values() for p in v]
-    tw = sum(w for _, w in allpts)
-    level = math.exp((sum(l * w for l, w in allpts) + prior * prior_n) / (tw + prior_n)) if tw else math.exp(prior)
-    codes = {r["nta_code"] for r in db.all("SELECT nta_code FROM nta_2020 WHERE nta_code LIKE 'MN%%' OR nta_code LIKE 'BK%%'")}
+        w_by[r["nta_code"]] += float(r["fit_weight"])
+        n_by[r["nta_code"]] += 1
     res = {}
     for c in codes:
-        nb = [p for n in adj.get(c, []) for p in by.get(n, [])]
-        mu, w, sd = _shrink(by.get(c, []), nb, prior, prior_n, neighbor_w)
-        res[c] = {"multiple": round(math.exp(mu), 5), "n": len(by.get(c, [])), "eff_weight": round(w, 2),
-                  "spread": round(sd, 3) if sd is not None else None, "prior": math.exp(prior)}
-    return res, level
+        if c in ia:
+            dc = float(d[ia[c]])
+        else:
+            nb = [(float(d[ia[x]]), w_by[x]) for x in adj.get(c, []) if x in ia]
+            dc = sum(v * wt for v, wt in nb) / sum(wt for _, wt in nb) if nb else 0.0
+        res[c] = {"multiple": round(min(hi, max(lo, prior * math.exp(g + dc))), 5), "n": n_by[c], "eff_weight": round(w_by[c], 2),
+                  "spread": round(se, 3), "prior": prior}
+    res["_lot_model"] = {"features": lotmult.FEATURES, "mean": mean.tolist(), "sd": sd.tolist(), "beta": beta.tolist(),
+                         "b0": g, "sigma_e": se, "deals": n, "prior": prior, "caps": [lo, hi],
+                         "model": "ridge linear regression + lot features (capped)"}
+    return res, min(hi, max(lo, prior * math.exp(g)))
+
+
+RANGE_REF = {"air_rights": (0.20, 0.75), "ground_lease": (0.02, 0.10)}   # the user's expected ranges for the multiples
+
+
+def multiple_ranges(res: dict, rows: list[dict], lm: dict | None, structure: str) -> dict:
+    """Spread of the fitted multiples: the NTA (area) multiples, and the full multiples (area x lot part) on the deal lots,
+    with the share inside RANGE_REF (AR 20-75%, GL 2-10%)."""
+    lo, hi = RANGE_REF[structure]
+
+    def stats_(v):
+        v = sorted(v)
+        q = lambda p: round(v[min(len(v) - 1, int(p * (len(v) - 1)))], 4)  # noqa: E731
+        return {"n": len(v), "min": q(0), "p5": q(0.05), "median": q(0.5), "p95": q(0.95), "max": q(1),
+                "in_range_pct": round(100 * sum(lo <= x <= hi for x in v) / len(v), 1)}
+    nta = [v["multiple"] for k, v in res.items() if not k.startswith("_")]
+    lots = [params.apply_structure_lot(res.get(r["nta_code"], {}).get("multiple", params.PRIORS[structure]), structure_lot_x(r), lm, structure)
+            for r in rows]
+    return {"nta": stats_(nta), "deal_lots": stats_(lots) if lots else None}
 
 
 def calibrate_structures(who: str = "calibrate_v2", log=print, exclude_ids=()) -> dict:
@@ -297,6 +351,13 @@ def calibrate_structures(who: str = "calibrate_v2", log=print, exclude_ids=()) -
                            AND implied_multiple > 0 AND coalesce(detail->>'base_quality', 'ok') = 'ok' AND NOT (id = ANY(%s))""",
                       (s, list(exclude_ids) or [0]))
         res, level = structure_multiples_from(rows, s)
+        lm = res.pop("_lot_model", None)
+        db.run("DELETE FROM model_registry WHERE name = %s RETURNING name", (f"structure_lot_{s}",))
+        if lm:
+            db.run("""INSERT INTO model_registry (name, version, kind, metrics, active, notes) VALUES (%s, %s, 'linreg', %s, true, %s)
+                      RETURNING name""", (f"structure_lot_{s}", f"linreg-{date.today().isoformat()}", db.J(lm),
+                                          f"{s} multiple: lot part (ridge linear regression, capped), {len(rows)} real deals"))
+            params.reset_structure_cache()
         db.run("DELETE FROM nta_structure_multiples WHERE structure = %s RETURNING nta_code", (s,))
         for c, m in res.items():
             db.run("""INSERT INTO nta_structure_multiples (nta_code, structure, multiple, prior, n_comps, eff_weight, spread)
@@ -305,12 +366,16 @@ def calibrate_structures(who: str = "calibrate_v2", log=print, exclude_ids=()) -
         db.run("""INSERT INTO structure_factors (structure, factor, updated_by, notes, is_placeholder, updated_at)
                   VALUES (%s,%s,%s,%s,false,now()) ON CONFLICT (structure) DO UPDATE SET factor = EXCLUDED.factor,
                   updated_by = EXCLUDED.updated_by, notes = EXCLUDED.notes, is_placeholder = false, updated_at = now() RETURNING structure""",
-               (s, round(level, 5), who, f"Manhattan + Brooklyn level from {len(rows)} real comps + prior"))
+               (s, round(level, 5), who, f"default {params.PRIORS[s]} shifted by {len(rows)} real deals (ridge linear regression, capped)"))
         ws = sorted(float(r["implied_multiple"]) for r in rows)
         summary[s] = {"real_comps": len(rows), "level": round(level, 4), "by_borough": {b: sum(1 for r in rows if str(r["bbl"])[:1] == k) for k, b in (("1", "Manhattan"), ("3", "Brooklyn"))},
                       "median_implied": round(statistics.median(ws), 4) if ws else None,
-                      "ntas_with_own_comps": sum(1 for v in res.values() if v["n"])}
-        log(f"  {s}: {len(rows)} real comps, MN+BK level {level:.4f} (prior {params.PRIORS[s]}), median implied {summary[s]['median_implied']}")
+                      "ntas_with_own_comps": sum(1 for v in res.values() if v["n"]),
+                      "ranges": multiple_ranges(res, rows, lm, s),
+                      "lot_model": {k: lm[k] for k in ("b0", "sigma_u", "rho", "beta") if k in lm} if lm else None}
+        rg = summary[s]["ranges"]
+        log(f"  {s}: {len(rows)} real comps, level {level:.4f} (default {params.PRIORS[s]}); NTA multiples {rg['nta']}; "
+            f"deal lots {rg['deal_lots']}")
     b = db.run("INSERT INTO calibration_batches (created_by, kind, summary, before, after) VALUES (%s,'structure_nta',%s,%s,%s) RETURNING id",
                (who, db.J(summary), db.J(before), db.J(after)))
     db.run("UPDATE nta_structure_multiples SET run_id = %s RETURNING nta_code", (b["id"],))
@@ -329,7 +394,7 @@ def backtest_structures(log=print) -> dict:
         for r in rows:
             others = [x for x in rows if x["id"] != r["id"]]
             res, level = structure_multiples_from(others, s)
-            m = res.get(r["nta_code"], {}).get("multiple", level)
+            m = params.apply_structure_lot(res.get(r["nta_code"], {}).get("multiple", level), structure_lot_x(r), res.get("_lot_model"), s)
             subj = subject_from_comp(r)
             near = devsite.structure_comps_near(subj, s, str(r["deal_date"]), exclude_ids=[r["id"]], exclude_bbls=[r["bbl"]])
             pred = devsite.structure_per_unit(s, float(r["engine_base_ppbsf"]), m, near)["per_unit"]
@@ -352,7 +417,7 @@ def backtest_structures(log=print) -> dict:
 
 
 def run_all(who: str = "calibrate_v2", log=print) -> dict:
-    log("1/4 fee NTA multiples ...")
+    log("1/4 fee multiples (retired: none on land $/BSF) ...")
     fee = calibrate_fee(who, log=log)
     log("2/4 structure comps backfill ...")
     bf = backfill_structure(who, log=log)

@@ -3,7 +3,7 @@ import { NavLink, Route, Routes } from "react-router-dom";
 import { api, label, money, num } from "../api.js";
 
 const TABS = [
-  ["", "Overview"], ["calibration", "Calibration workbench"], ["multiples", "NTA multiples"], ["structure", "Structure factors & comps"],
+  ["", "Overview"], ["calibration", "Calibration workbench"], ["multiples", "Structure multiples"], ["structure", "Structure factors & comps"],
   ["quality", "Model quality"], ["models", "Models & settings"],
 ];
 
@@ -34,7 +34,7 @@ function Overview() {
       <h4>Your next steps</h4>
       <ol>
         <li>Retrain the comp picker (<code>models/train_simple_picker.py</code>) and the structure picker (<code>models/train_structure_ranker.py</code>) on the Mac, then redeploy.</li>
-        <li>Run the calibration (NTA multiples, structure comps backfill, structure multiples by NTA with the pull from adjacent NTAs, backtest) and review it in the Calibration workbench.</li>
+        <li>Run the calibration (structure comps backfill, structure multiples by NTA with the pull from adjacent NTAs, backtest) and review it in the Calibration workbench.</li>
         <li>Check the held-out accuracy under Model quality before switching a model on in Models &amp; settings.</li>
       </ol>
     </section>
@@ -105,8 +105,8 @@ function Calibration() {
       </section>
       {sum && (
         <section className="card">
-          <h3>Per-neighborhood implied multiples (fee deals)</h3>
-          <p className="muted small">Review, then set the multiple in the NTA multiples tab. Nothing is applied automatically.</p>
+          <h3>Per-neighborhood sale price vs comps (fee deals)</h3>
+          <p className="muted small">Diagnostic only: how far sales land from their comps. No multiple is applied to land $/BSF.</p>
           {sum.structures.length > 0 && <p>Structure factors implied so far: {sum.structures.map((x) => `${label(x.structure)} ${num(x.median_implied_factor, 3)} (${x.runs} deals)`).join(" · ")}</p>}
           <table><thead><tr><th>NTA</th><th>Neighborhood</th><th>Borough</th><th>Runs</th><th>Median implied</th><th>IQR</th><th>Current</th></tr></thead>
             <tbody>{sum.nta.map((n) => <tr key={n.nta_code}><td>{n.nta_code}</td><td>{n.nta_name}</td><td>{n.borough}</td><td>{n.runs}</td><td><b>{num(n.median_implied, 3)}</b></td>
@@ -130,27 +130,23 @@ function Calibration() {
 function Multiples() {
   const [rows, setRows] = useState([]);
   const [filter, setFilter] = useState("");
-  const load = () => api.get("/admin/nta-multiples").then(setRows);
-  useEffect(() => { load(); }, []);
-  const save = async (r, val) => {
-    const m = Number(val);
-    if (!m || m === Number(r.multiple)) return;
-    await api.put("/admin/nta-multiples", { nta_code: r.nta_code, multiple: m, notes: "set in admin" });
-    load();
-  };
+  useEffect(() => { api.get("/admin/nta-multiples").then(setRows); }, []);
+  const pct = (v, d) => (v == null ? "-" : `${(Number(v) * 100).toFixed(d)}%`);
   const shown = rows.filter((r) => !filter || `${r.nta_code} ${r.nta_name} ${r.borough}`.toLowerCase().includes(filter.toLowerCase()));
   return (
     <section className="card">
-      <h3>NTA 2020 multiples</h3>
-      <p className="muted small">Placeholders are 1.0 until you set them from calibration runs. Changes take effect on the next valuation.</p>
+      <h3>Air rights and ground lease multiples by NTA</h3>
+      <p className="muted small">The conversion from land value to each structure: air rights price per SF as a share of land $/BSF
+        (default 50%), and year-1 ground rent as a share of land value (default 4%). Shifted from the defaults by the real deals
+        in and near each NTA, fitted with a ridge linear regression with lot features; each lot's size, density and transit adjust it further. Capped at air rights 20-75% and ground lease 2-10%. Land $/BSF
+        itself has no multiple: it is the comps' weighted average.</p>
       <input placeholder="Filter neighborhoods…" value={filter} onChange={(e) => setFilter(e.target.value)} />
       <table>
-        <thead><tr><th>NTA</th><th>Neighborhood</th><th>Borough</th><th>Usable sales</th><th>Multiple</th><th>Status</th><th>By</th></tr></thead>
+        <thead><tr><th>NTA</th><th>Neighborhood</th><th>Borough</th><th>Air rights</th><th>AR deals</th><th>Ground lease</th><th>GL deals</th></tr></thead>
         <tbody>{shown.map((r) => (
           <tr key={r.nta_code}>
-            <td>{r.nta_code}</td><td>{r.nta_name}</td><td>{r.borough}</td><td>{r.sales_in_nta}</td>
-            <td><input className="tiny" defaultValue={r.multiple} onBlur={(e) => save(r, e.target.value)} /></td>
-            <td>{r.is_placeholder ? <span className="warn">placeholder</span> : "set"}</td><td>{r.approved_by}</td>
+            <td>{r.nta_code}</td><td>{r.nta_name}</td><td>{r.borough}</td>
+            <td>{pct(r.ar_multiple, 0)}</td><td>{r.ar_deals ?? 0}</td><td>{pct(r.gl_multiple, 1)}</td><td>{r.gl_deals ?? 0}</td>
           </tr>
         ))}</tbody>
       </table>
