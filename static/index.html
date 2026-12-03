@@ -6,8 +6,15 @@
   <title>Lotwise</title>
   <style>
     :root { --bg: #f6f5f1; --card: #fff; --ink: #1d1d1b; --muted: #66645e; --line: #e2e0d9; --accent: #1f5f8b;
-            --above: #b4442e; --below: #2f7d4f; --inline: #4b5563; }
+            --above: #b4442e; --below: #2f7d4f; --inline: #4b5563; --field: #fff; color-scheme: light; }
+    :root[data-theme="dark"] { --bg: #141414; --card: #1e1e1e; --ink: #ecebe7; --muted: #a3a19a; --line: #34332f; --accent: #4a90c2;
+            --above: #d0644d; --below: #3f9b65; --inline: #6b7280; --field: #262626; color-scheme: dark; }
     * { box-sizing: border-box; }
+    button, input { color: inherit; }
+    header { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+    #theme { flex: none; background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 6px 12px;
+             font: inherit; font-size: 14px; cursor: pointer; }
+    #theme:hover { border-color: var(--accent); }
     body { font-family: system-ui, -apple-system, sans-serif; margin: 0; padding: 24px 16px 48px; background: var(--bg); color: var(--ink); }
     main { max-width: 920px; margin: 0 auto; }
     h1 { margin: 0 0 4px; font-size: 28px; }
@@ -24,7 +31,7 @@
     .toggle button { border: 0; background: var(--card); padding: 8px 14px; font: inherit; cursor: pointer; }
     .toggle button.on { background: var(--accent); color: #fff; }
     label { display: block; font-size: 13px; color: var(--muted); margin: 10px 0 4px; }
-    input { width: 100%; padding: 9px 10px; border: 1px solid var(--line); border-radius: 8px; font: inherit; background: #fff; }
+    input { width: 100%; padding: 9px 10px; border: 1px solid var(--line); border-radius: 8px; font: inherit; background: var(--field); }
     .row { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; }
     #go { margin-top: 16px; background: var(--accent); color: #fff; border: 0; border-radius: 8px; padding: 12px 20px; font: inherit;
           font-weight: 600; cursor: pointer; }
@@ -41,10 +48,22 @@
     th { font-size: 12px; color: var(--muted); font-weight: 600; }
     .hidden { display: none; }
   </style>
+  <script>
+    // Apply the saved theme (or the system preference) before the page paints, so there is no flash.
+    (function () {
+      let t = null;
+      try { t = localStorage.getItem("lotwise-theme"); } catch (e) {}
+      if (t !== "dark" && t !== "light") t = matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+      document.documentElement.dataset.theme = t;
+    })();
+  </script>
 </head>
 <body>
   <main>
-    <h1>Lotwise</h1>
+    <header>
+      <h1>Lotwise</h1>
+      <button type="button" id="theme" aria-label="Toggle dark mode"></button>
+    </header>
     <p class="lead">Value a New York City development site three ways (land sale, ground lease, air rights) and see whether an
       asking price is above, below or in line with market.</p>
 
@@ -97,6 +116,19 @@
     const num = (s) => { const v = Number(String(s || "").replace(/[^0-9.]/g, "")); return v > 0 ? v : null; };
     let mode = "address";
     let current = null;
+
+    function paintThemeButton() {
+      const dark = document.documentElement.dataset.theme === "dark";
+      $("theme").textContent = dark ? "☀ Light mode" : "☾ Dark mode";
+      $("theme").setAttribute("aria-pressed", String(dark));
+    }
+    $("theme").onclick = () => {
+      const next = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
+      document.documentElement.dataset.theme = next;
+      try { localStorage.setItem("lotwise-theme", next); } catch (e) {}
+      paintThemeButton();
+    };
+    paintThemeButton();
 
     function setMode(m) {
       mode = m;
