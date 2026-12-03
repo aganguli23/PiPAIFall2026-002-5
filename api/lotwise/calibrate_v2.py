@@ -135,24 +135,103 @@ def subject_from_comp(r: dict) -> dict:
             "lotfront": stored_factor(r["bbl"], "lot_front") if r.get("bbl") else None}
 
 
+BOROUGH = {"1": "Manhattan", "2": "Bronx", "3": "Brooklyn", "4": "Queens", "5": "Staten Island"}
+JUNK_CLASS = r"^(R[0-9A-Z]|C6|C8|D0|D4|A8)"   # condo units, co-op shares and shared-lot bungalows: unit resales, not site sales
+OUTLIER_Z = 3.0                                # robust z (log scale, MAD) past which a comp is excluded
+
+
+def clean_land_ppbsf(r: dict, km: float = 1.5, n_min: int = 5) -> dict | None:
+    """Land value check for a structure comp whose ratio to the engine's land value is an outlier: the median $/BSF of
+    real development-site sales of nearby land in the same borough, around the deal date. Unit and co-op resales,
+    condo lots and sales under 10% of the borough median are left out, and each lot counts once (its median sale), so one
+    lot sold piecemeal cannot fill the sample. Looks back 2 years; if that has under n_min lots (the 2016 start of the
+    sales data), the window also takes the year after the deal. Scaled by the lot's NTA multiple like the engine base."""
+    boro = BOROUGH.get(str(r["bbl"])[:1])
+    d = r["deal_date"] if isinstance(r["deal_date"], date) else date.fromisoformat(str(r["deal_date"]))
+    for radius in (km, km * 2):
+        for after_months in (0, 12):
+            rows = db.all("""WITH s AS (
+                    SELECT primary_bbl, price_per_bsf, lat, lon FROM dev_site_sales
+                    WHERE usable_for_model AND NOT ppbsf_outlier AND lat IS NOT NULL AND borough_name = %(b)s
+                      AND sale_date >= %(d)s::date - interval '2 years' AND sale_date < %(d)s::date + make_interval(months => %(a)s)
+                      AND coalesce(bldgclass_at_sale, '') !~ %(junk)s
+                      AND NOT (right(primary_bbl, 4)::int BETWEEN 1001 AND 7599)
+                      AND coalesce(primary_bbl, '') <> coalesce(%(own)s, '')
+                      AND price_per_bsf >= 0.1 * (SELECT percentile_cont(0.5) WITHIN GROUP (ORDER BY price_per_bsf) FROM dev_site_sales
+                                                  WHERE usable_for_model AND borough_name = %(b)s
+                                                    AND sale_date >= %(d)s::date - interval '2 years' AND sale_date < %(d)s::date + make_interval(months => %(a)s)))
+                SELECT primary_bbl, percentile_cont(0.5) WITHIN GROUP (ORDER BY price_per_bsf) ppbsf,
+                       avg(lat) lat, avg(lon) lon FROM s GROUP BY primary_bbl""",
+                          {"b": boro, "d": d, "a": after_months, "junk": JUNK_CLASS, "own": r["bbl"]})
+            near = [x for x in rows if devsite.haversine_m(float(r["lat"]), float(r["lon"]), float(x["lat"]), float(x["lon"])) <= radius * 1000]
+            if len(near) >= n_min:
+                base = statistics.median(float(x["ppbsf"]) for x in near)
+                mult, _ = params.nta_multiple(r.get("nta_code"))
+                return {"land_ppbsf": round(base * mult, 2), "lots": len(near), "km": radius, "months_after": after_months}
+    return None
+
+
+def _robust_z(xs: list[float]) -> list[float]:
+    m = statistics.median(xs)
+    mad = 1.4826 * statistics.median(abs(x - m) for x in xs) or 1e-9
+    return [(x - m) / mad for x in xs]
+
+
 def backfill_structure(who: str = "calibrate_v2", log=print) -> dict:
+    """Engine land value at each structure comp's lot on its deal date -> implied multiple. When that ratio is an outlier
+    (past the averaging clip around the broker prior), the land value is rechecked from clean nearby land sales around
+    the deal date (clean_land_ppbsf) and used instead if it differs from the engine's by more than 2x: the engine's 5 comps
+    there were unit resales or came from another borough. Then comps whose price per SF is still a major outlier
+    (robust z over 3 on the ratio to land, or on the raw price per SF within structure and borough) are excluded: their
+    implied multiple is cleared, so neither calibration nor live valuations use them."""
     rows = db.all("SELECT * FROM structure_comps WHERE lat IS NOT NULL AND comp_metric_value > 0 AND comp_metric_sf > 0")
-    done, weak = 0, 0
+    done, weak, fixed = 0, 0, 0
+    out = []
     for r in rows:
         f = devsite.fee_ppbsf(subject_from_comp(r), str(r["deal_date"]), exclude_bbl=r["bbl"])
         if not f["fee_ppbsf"]:
             continue
         metric = float(r["comp_metric_value"]) / float(r["comp_metric_sf"])
-        implied = metric / f["fee_ppbsf"]
+        land, implied = f["fee_ppbsf"], metric / f["fee_ppbsf"]
         quality = "ok" if len(f["chosen"]) >= 5 and not f["meta"]["window_widened"] else "widened_window"
-        weak += quality != "ok"
+        det = {"base_quality": quality, "base_window_years": f["meta"]["window_years"], "base_comps": len(f["chosen"]),
+               "base_source": "engine", "engine_fee_ppbsf": round(f["fee_ppbsf"], 2), "excluded": None}
+        prior = params.PRIORS[r["structure"]]
+        if abs(math.log(implied / prior)) > WINSOR:
+            c = clean_land_ppbsf(r)
+            if c:
+                det["clean_land"] = c
+                if abs(math.log(c["land_ppbsf"] / land)) > math.log(2):
+                    land, implied = c["land_ppbsf"], metric / c["land_ppbsf"]
+                    det.update({"base_source": "clean_local_land", "base_quality": "ok"})
+                    fixed += 1
+        weak += det["base_quality"] != "ok"
+        out.append((r, metric, land, implied, det))
+    # major price per SF outliers: on the ratio to land, and on the raw price per SF (structure x borough)
+    for s in ("air_rights", "ground_lease"):
+        grp = [o for o in out if o[0]["structure"] == s and not o[0]["is_synthetic"]]
+        for o, z in zip(grp, _robust_z([math.log(o[3]) for o in grp])):
+            o[4]["ratio_z"] = round(z, 2)
+            if abs(z) > OUTLIER_Z:
+                o[4]["excluded"] = f"price per SF {'high' if z > 0 else 'low'} against the lot's land value (robust z {z:+.1f})"
+        for b in ("1", "3"):
+            sub = [o for o in grp if str(o[0]["bbl"])[:1] == b]
+            if len(sub) < 10:
+                continue
+            for o, z in zip(sub, _robust_z([math.log(o[1]) for o in sub])):
+                o[4]["raw_z"] = round(z, 2)
+                if abs(z) > OUTLIER_Z and not o[4]["excluded"]:
+                    o[4]["excluded"] = f"raw price per SF {'high' if z > 0 else 'low'} for {BOROUGH[b]} (robust z {z:+.1f})"
+    excluded = 0
+    for r, metric, land, implied, det in out:
+        excluded += bool(det["excluded"])
         db.run("""UPDATE structure_comps SET engine_base_ppbsf = %s, implied_multiple = %s,
                   detail = detail || %s WHERE id = %s RETURNING id""",
-               (round(f["fee_ppbsf"], 2), round(implied, 5),
-                db.J({"base_quality": quality, "base_window_years": f["meta"]["window_years"], "base_comps": len(f["chosen"])}), r["id"]))
+               (round(land, 2), None if det["excluded"] else round(implied, 5), db.J(det), r["id"]))
         done += 1
-    log(f"  backfilled {done} structure comps ({weak} on a widened fee window)")
-    return {"backfilled": done, "widened_window": weak}
+    log(f"  backfilled {done} structure comps ({weak} on a widened fee window, {fixed} on clean local land value, "
+        f"{excluded} excluded as price per SF outliers)")
+    return {"backfilled": done, "widened_window": weak, "clean_land": fixed, "excluded": excluded}
 
 
 # ---------------------------------------------------------------- 3. structure multiples by NTA
