@@ -35,9 +35,17 @@ def root():
     return redirect(f"{BASE}/")
 
 
+DIST = os.path.join(HERE, "frontend", "dist")   # the React app, built by `npm run build` in frontend/
+
+
 @app.get(f"{BASE}/")
 def index():
-    return send_from_directory(os.path.join(HERE, "static"), "index.html")
+    return send_from_directory(DIST, "index.html")
+
+
+@app.get(f"{BASE}/assets/<path:name>")
+def assets(name):
+    return send_from_directory(os.path.join(DIST, "assets"), name)
 
 
 @app.get(f"{BASE}/api/health")
