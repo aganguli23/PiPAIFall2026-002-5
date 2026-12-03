@@ -20,7 +20,7 @@ from datetime import date, timedelta
 from .. import db
 from ..property_lookup import haversine_m
 from . import comps as C
-from . import params
+from . import lotmult, params
 from .ranker import get_ranker, softmax_weights
 from .structure_ranker import get_structure_ranker
 
@@ -56,7 +56,8 @@ def pick_comps(subject: dict, as_of: str | None = None, exclude_sale_ids=(), add
     window = float(cfg["window_years"])
     cands, widen = [], 0
     # widen the frontage band first (2 steps), then the time window, only as far as needed to reach 5 comps
-    plan = [(float(cfg["window_years"]), w) for w in (0, 1, 2)] + [(float(y), 2) for y in cfg["fallback_years"]]
+    plan = [(float(cfg["window_years"]), w, False) for w in (0, 1, 2)] + [(float(y), 2, False) for y in cfg["fallback_years"]]
+    plan.append((float(cfg["fallback_years"][-1]), 2, True))   # last resort: wider box, still the subject's borough
     ranker = get_ranker()
     # simple picker: k-means market-segment gate, widened to the next-closest segments only until 5 comps qualify
     gates = [None]
@@ -68,8 +69,8 @@ def pick_comps(subject: dict, as_of: str | None = None, exclude_sale_ids=(), add
             order = ranker.model["cluster_order"][seg]
             gates = [order[:m] for m in range(1, len(order) + 1)]
     for gate in gates:
-        for yrs, wf in plan:
-            cands = [c for c in C.candidates(subject, as_of, int(cfg["min_candidates"]), exclude_bbl, years=yrs, frontage_widen=wf,
+        for yrs, wf, wide in plan:
+            cands = [c for c in C.candidates(subject, as_of, int(cfg["min_candidates"]), exclude_bbl, years=yrs, frontage_widen=wf, wide=wide,
                                              clusters=gate) if c["sale_id"] not in excl]
             window, widen = yrs, wf
             if len(cands) >= k:
@@ -97,10 +98,11 @@ def base_ppbsf(chosen: list[dict]) -> dict:
     if not chosen:
         return {"base": 0.0, "spread": None}
     mults = params.nta_multiples()
+    lm = lotmult.model()
     weights = softmax_weights([c["score"] for c in chosen])
     logs = []
     for c, w in zip(chosen, weights):
-        m = mults.get(c.get("nta_code"), 1.0) or 1.0
+        m = (mults.get(c.get("nta_code"), 1.0) or 1.0) * lotmult.factor(c, lm)   # the comp lot's fee multiple
         c["comp_ppbsf"] = float(c["price_per_bsf"])
         c["comp_nta_multiple"] = m
         c["normalized_ppbsf"] = c["comp_ppbsf"] / m
@@ -116,8 +118,11 @@ def fee_ppbsf(subject: dict, as_of: str | None = None, exclude_sale_ids=(), add_
     """The engine's fee $/BSF for a lot on a date: what calibration and every structure build on."""
     chosen, meta = pick_comps(subject, as_of, exclude_sale_ids, add_sale_ids, exclude_bbl=exclude_bbl)
     b = base_ppbsf(chosen)
-    nta_mult, nta_placeholder = params.nta_multiple(subject.get("nta_code"))
+    area_mult, nta_placeholder = params.nta_multiple(subject.get("nta_code"))
+    lot_factor = lotmult.factor(subject)
+    nta_mult = area_mult * lot_factor          # the subject lot's fee multiple: area part x lot part (BYM2)
     return {"chosen": chosen, "meta": meta, "base": b["base"], "spread": b["spread"], "nta_multiple": nta_mult,
+            "area_multiple": area_mult, "lot_factor": round(lot_factor, 4),
             "nta_placeholder": nta_placeholder, "fee_ppbsf": b["base"] * nta_mult}
 
 

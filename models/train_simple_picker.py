@@ -80,8 +80,9 @@ def _build(idx):
         cand, X, window = FC.gated(i)
         if cand is None or window > 2.0:
             continue
-        norm = A["ppbsf"][cand] / np.array([mults.get(n, 1.0) or 1.0 for n in A["nta"][cand]])
-        tgt = A["ppbsf"][i] / (mults.get(A["nta"][i], 1.0) or 1.0)
+        lotf = FC.G["lotf"]
+        norm = A["ppbsf"][cand] / (np.array([mults.get(n, 1.0) or 1.0 for n in A["nta"][cand]]) * lotf[cand])
+        tgt = A["ppbsf"][i] / ((mults.get(A["nta"][i], 1.0) or 1.0) * lotf[i])
         out.append({"i": i, "day": int(A["day"][i]), "y": np.log(np.maximum(norm, 1)), "t": math.log(max(tgt, 1)),
                     "Z": X[:, PAIR_IDX], "n": len(cand)})
     return out
@@ -170,6 +171,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--workers", type=int, default=max(2, mp.cpu_count() - 1))
     ap.add_argument("--activate-if-better", action="store_true")
+    ap.add_argument("--force-activate", action="store_true", help="activate the trained model even if it misses the gate (recorded in metrics)")
     a = ap.parse_args()
     t0 = time.time()
     A = FC.load()
@@ -208,7 +210,8 @@ def main():
                "trained_minus_random": [round(x, 4) for x in d_rand],
                "beta": {f: round(float(b), 4) for f, b in zip(PAIR, beta / sd)}, "seconds": round(time.time() - t0)}
     print(json.dumps(metrics, indent=1))
-    if a.activate_if_better and d_rand[2] < 0:
+    metrics["passed_gate"] = bool(d_rand[2] < 0)
+    if a.force_activate or (a.activate_if_better and d_rand[2] < 0):
         version = f"simple-kmeans{k}-regression-{date.today().isoformat()}"
         model = {"version": version, "cluster_features": CLUSTER_FEATURES, "log_features": sorted(LOG_FEATURES),
                  "cluster_mean": cmean.tolist(), "cluster_std": cstd.tolist(), "centroids": best["cen"].tolist(),

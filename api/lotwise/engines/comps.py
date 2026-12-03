@@ -37,16 +37,29 @@ def frontage_band(subject: dict, widen: int = 0) -> tuple[float, float]:
     return max(25.0, sf * lo), sf * hi
 
 
+BOXES = (0.015, 0.03, 0.06)          # search box half-widths in degrees (0.06 is about 5 km)
+WIDE_BOXES = (0.12, 0.25)            # last resort only, still the subject's borough
+BOROUGHS = {"1": "Manhattan", "2": "Bronx", "3": "Brooklyn", "4": "Queens", "5": "Staten Island"}
+
+
+def subject_borough(subject: dict) -> str | None:
+    b = str(subject.get("bbl") or "")
+    return BOROUGHS.get(b[:1]) or subject.get("borough_name")
+
+
 def candidates(subject: dict, as_of: str | None = None, min_n: int = 30, exclude_bbl: str | None = None,
-               years: float | None = None, frontage_widen: int = 0, clusters: list[int] | None = None) -> list[dict]:
+               years: float | None = None, frontage_widen: int = 0, wide: bool = False, clusters: list[int] | None = None) -> list[dict]:
     """Development-site sales usable as comps on `as_of`: sold before it (and within `years`), with an NB or DM permit
-    filed on the lot between the sale and `as_of`, frontage inside the band, not a 3 SD outlier."""
+    filed on the lot between the sale and `as_of`, frontage inside the band, not a 3 SD outlier, in the subject's borough.
+    The search box grows 0.015 -> 0.03 -> 0.06 degrees (about 5 km) until it holds min_n rows; `wide` (the last resort,
+    used only when nothing else reaches 5 comps) lets it grow to 0.12 and 0.25 degrees, still inside the borough."""
     lat, lon = subject["lat"], subject["lon"]
     as_of = as_of or date.today().isoformat()
     months = int(round((years or 100) * 12))
     flo, fhi = frontage_band(subject, frontage_widen)
     rows = []
-    for box in (0.015, 0.03, 0.06, 0.12, 0.25, 0.6):
+    boro = subject_borough(subject)
+    for box in BOXES + (WIDE_BOXES if wide else ()):
         rows = db.all("""SELECT s.sale_id, s.sale_date, s.nta_code, s.borough_name, s.primary_bbl, s.zonedist1, s.zoning_family,
                                 s.sale_price, s.land_sf, s.bsf, s.max_far, s.price_per_bsf, s.mih, s.lots_in_sale, s.lotfront,
                                 s.first_permit_date, s.permit_types, s.bldgclass_at_sale,
@@ -58,9 +71,10 @@ def candidates(subject: dict, as_of: str | None = None, min_n: int = 30, exclude
                            AND s.first_permit_date IS NOT NULL AND s.first_permit_date < %s::date
                            AND coalesce(s.lotfront, 0) >= %s AND coalesce(s.lotfront, 0) <= %s
                            AND (%s::text IS NULL OR s.primary_bbl <> %s)
+                           AND (%s::text IS NULL OR s.borough_name = %s)
                            AND (%s::int[] IS NULL OR s.cluster = ANY(%s::int[]))""",
                       (lat - box, lat + box, lon - box * 1.3, lon + box * 1.3, as_of, as_of, months, as_of, flo, fhi,
-                       exclude_bbl, exclude_bbl, clusters, clusters))
+                       exclude_bbl, exclude_bbl, boro, boro, clusters, clusters))
         if len(rows) >= min_n:
             break
     as_of_d = date.fromisoformat(as_of)

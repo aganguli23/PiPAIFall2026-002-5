@@ -27,12 +27,13 @@ from _common import open_db
 
 db = open_db()
 from lotwise import calibrate_v2 as K  # noqa: E402
+from lotwise.engines import lotmult  # noqa: E402
 from lotwise.calibration import subject_from_sale  # noqa: E402
 from lotwise.engines import comps as C  # noqa: E402
 from lotwise.engines import devsite, params  # noqa: E402
 from lotwise.engines.ranker import BASELINE_WEIGHTS, get_ranker  # noqa: E402
 
-BOXES = (0.015, 0.03, 0.06, 0.12, 0.25, 0.6)
+BOXES, WIDE_BOXES = C.BOXES, C.WIDE_BOXES
 G = {}          # arrays shared with worker processes (fork)
 
 
@@ -59,6 +60,7 @@ def load():
         "vacant": np.array([1.0 if str(r["bldgclass_at_sale"] or "").startswith("V") else 0.0 for r in elig]),
         "family": np.array([r["zoning_family"] or C.zoning_family(r["zonedist1"]) for r in elig]),
         "pcs": np.stack([pcs.get(r["primary_bbl"], np.full(len(next(iter(pcs.values()))), np.nan)) for r in elig]),
+        "boro": np.array([r["borough_name"] or "" for r in elig]),
         "rows": elig,
     }
     A["has_pcs"] = ~np.isnan(A["pcs"][:, 0])
@@ -123,13 +125,14 @@ def cands_feats(i: int, allowed: np.ndarray | None = None):
     as_of = int(A["day"][i])
     lat, lon = A["lat"][i], A["lon"][i]
     sf = A["front"][i]
-    base_mask = (A["bbl"] != A["bbl"][i]) & (A["permit_day"] < as_of) & (A["day"] < as_of)
+    base_mask = (A["bbl"] != A["bbl"][i]) & (A["permit_day"] < as_of) & (A["day"] < as_of) & (A["boro"] == A["boro"][i])
     if allowed is not None:
         base_mask &= np.isin(A["cluster"], allowed)
-    plan = [(float(cfg["window_years"]), w) for w in (0, 1, 2)] + [(float(y), 2) for y in cfg["fallback_years"]]
+    plan = [(float(cfg["window_years"]), w, False) for w in (0, 1, 2)] + [(float(y), 2, False) for y in cfg["fallback_years"]]
+    plan.append((float(cfg["fallback_years"][-1]), 2, True))   # last resort: wider box, still the subject's borough
     k = int(cfg["fee_k"])
     cand, window = None, None
-    for yrs, wf in plan:
+    for yrs, wf, wide in plan:
         lo_d = months_back(as_of, int(round(yrs * 12)))
         if not sf or wf >= 2:
             flo, fhi = 25.0, 1e9
@@ -138,7 +141,7 @@ def cands_feats(i: int, allowed: np.ndarray | None = None):
             flo, fhi = max(25.0, sf * a), sf * b
         m = base_mask & (A["day"] >= lo_d) & (A["front"] >= flo) & (A["front"] <= fhi)
         sel = None
-        for box in BOXES:
+        for box in BOXES + (WIDE_BOXES if wide else ()):
             mb = m & (A["lat"] >= lat - box) & (A["lat"] <= lat + box) & (A["lon"] >= lon - box * 1.3) & (A["lon"] <= lon + box * 1.3)
             sel = np.nonzero(mb)[0]
             if len(sel) >= int(cfg["min_candidates"]):
@@ -211,13 +214,20 @@ def fee_base(i: int) -> tuple[float, int, bool] | None:
     top_s = sc[order]
     w = np.exp((top_s - top_s.max()) / 0.6)
     w /= w.sum()
-    norm = A["ppbsf"][cand[order]] / np.array([mults.get(n_, 1.0) or 1.0 for n_ in A["nta"][cand[order]]])
+    norm = A["ppbsf"][cand[order]] / (np.array([mults.get(n_, 1.0) or 1.0 for n_ in A["nta"][cand[order]]]) * G["lotf"][cand[order]])
     base = float(np.exp(np.sum(w * np.log(np.maximum(norm, 1)))))
     return base, len(cand), window > float(cfg["window_years"])
 
 
-def _init(A, cfg, mults):
-    G.update({"A": A, "cfg": cfg, "mults": mults, "levels": {}})
+def _init(A, cfg, mults, lm=None):
+    """lm: a lot model to use instead of the live one (the held-out evaluation passes multiples fit before its cutoff)."""
+    if lm is None:
+        lotmult.reset()
+        lm = lotmult.model()
+    if "x" not in A:
+        A["x"] = [lotmult.raw_x(r) for r in A["rows"]]
+    lotf = np.array([lotmult.factor(r, lm) for r in A["rows"]]) if lm else np.ones(len(A["rows"]))
+    G.update({"A": A, "cfg": cfg, "mults": mults, "levels": {}, "lotf": lotf})
     G["scorer"], _ = make_scorer()
 
 
@@ -225,13 +235,14 @@ def _work(idx):
     return [(i, fee_base(i)) for i in idx]
 
 
-def fee_implied_fast(A, year_from: int, before: str | None, workers: int) -> list[dict]:
+def fee_implied_fast(A, year_from: int, before: str | None, workers: int, mults: dict | None = None,
+                     lm: dict | None = None) -> list[dict]:
     rows = A["rows"]
     pick = [i for i, r in enumerate(rows) if r["nta_code"] and r["first_permit_date"] and r["sale_year"] >= year_from
             and (before is None or r["sale_date"] < date.fromisoformat(before))]
     # everything the workers need is prepared HERE, before fork: workers never touch the database (a forked process
     # reusing the parent's pooled connection corrupts it)
-    _init(A, params.setting("comp_rules"), params.nta_multiples())
+    _init(A, params.setting("comp_rules"), mults if mults is not None else params.nta_multiples(), lm)
     for d in sorted({int(A["day"][i]) for i in pick}):
         G["levels"].setdefault(d, nta_levels_for(A, d))
     chunks = [pick[j::workers] for j in range(workers)]
@@ -243,7 +254,8 @@ def fee_implied_fast(A, year_from: int, before: str | None, workers: int) -> lis
             continue
         r = rows[i]
         out.append({"sale_id": r["sale_id"], "nta_code": r["nta_code"], "sale_date": r["sale_date"],
-                    "actual": float(r["price_per_bsf"]), "base": b[0], "log_implied": math.log(float(r["price_per_bsf"]) / b[0])})
+                    "actual": float(r["price_per_bsf"]), "base": b[0], "x": A["x"][i],
+                    "log_implied": math.log(float(r["price_per_bsf"]) / b[0])})
     return out
 
 
@@ -292,7 +304,7 @@ def main():
         print(f"  holdout fit iteration {it + 1} ({time.time() - t:.1f}s)", flush=True)
     test = fee_implied_fast(A, 2025, None, a.workers)
     holdout = {"sales": len(test), "error_uncalibrated": K.fee_error(test, {}),
-               "error_calibrated": K.fee_error(test, {k: v["multiple"] for k, v in res.items()})}
+               "error_calibrated": K.fee_error(test, res)}
     print(f"  fee holdout (2025-26, n={holdout['sales']}): {holdout['error_uncalibrated']} -> {holdout['error_calibrated']}", flush=True)
     for it in range(a.iterations):
         t = time.time()
@@ -302,7 +314,7 @@ def main():
         print(f"  fee iteration {it + 1}: {len(impl)} sales ({time.time() - t:.1f}s)", flush=True)
     b = db.run("INSERT INTO calibration_batches (created_by, kind, summary, before, after) VALUES (%s,'fee_nta',%s,%s,%s) RETURNING id",
                (who, db.J({"sales": len(impl), "holdout": holdout, "seconds": round(time.time() - t0)}), db.J(before_m),
-                db.J({k: v["multiple"] for k, v in res.items()})))
+                db.J({k: v["multiple"] for k, v in res.items() if not k.startswith("_")})))
     print(json.dumps({"batch_id": b["id"], "holdout": holdout, "total_seconds": round(time.time() - t0)}, indent=1))
 
 

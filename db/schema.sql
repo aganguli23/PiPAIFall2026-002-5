@@ -410,3 +410,10 @@ CREATE TABLE IF NOT EXISTS lot_profiles (
 -- simple picker (final_simple): k-means market segment per lot and per sale
 ALTER TABLE lot_profiles ADD COLUMN IF NOT EXISTS cluster int;
 ALTER TABLE dev_site_sales ADD COLUMN IF NOT EXISTS cluster int;
+
+-- 2026-12-03 improvement run: junk-sale cleanup, NTA centroids for distance-weighted multiples, multiple uncertainty
+ALTER TABLE dev_site_sales ADD COLUMN IF NOT EXISTS exclude_reason text;
+ALTER TABLE nta_2020 ADD COLUMN IF NOT EXISTS lat double precision;
+ALTER TABLE nta_2020 ADD COLUMN IF NOT EXISTS lon double precision;
+ALTER TABLE nta_multiples ADD COLUMN IF NOT EXISTS se numeric;
+ALTER TABLE nta_structure_multiples ADD COLUMN IF NOT EXISTS se numeric;

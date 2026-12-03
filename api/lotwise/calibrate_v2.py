@@ -19,7 +19,8 @@ from datetime import date
 
 from . import db
 from .calibration import subject_from_sale
-from .engines import devsite, params
+from .engines import devsite, lotmult, params
+import numpy as np
 
 WINSOR = 1.0            # clip |log implied| at this before averaging (one bad deal cannot swing an NTA)
 PRIOR_N = 3.0
@@ -66,41 +67,70 @@ def fee_implied(year_from: int = 2018, before: str | None = None) -> list[dict]:
         if len(f["chosen"]) < 5 or f["meta"]["window_widened"] or not f["base"]:
             continue
         out.append({"sale_id": r["sale_id"], "nta_code": r["nta_code"], "sale_date": r["sale_date"],
-                    "actual": float(r["price_per_bsf"]), "base": f["base"],
+                    "actual": float(r["price_per_bsf"]), "base": f["base"], "x": lotmult.raw_x(r),
                     "log_implied": math.log(float(r["price_per_bsf"]) / f["base"])})
     return out
 
 
 def fee_multiples_from(implied: list[dict]) -> dict[str, dict]:
-    adj = _adjacency()
-    by = defaultdict(list)
+    """BYM2 fit (lotwise.bym2) of each sale's log(actual / comps base) on its standardized lot features plus a spatial NTA
+    effect over every NTA in the city (neighbors = shared boundary). Returns {nta: {multiple, n, eff_weight, spread, se}}
+    with the area part exp(b0 + u_nta), plus '_lot_model' (feature means, sds, beta and the fitted hyperparameters) for
+    the lot part. Log ratios are clipped at +-WINSOR first, as before, so one odd sale cannot swing an area."""
+    from . import bym2
+    codes = sorted({r["nta_code"] for r in db.all("SELECT nta_code FROM nta_2020")} | {x["nta_code"] for x in implied})
+    ix = {c: i for i, c in enumerate(codes)}
+    edges = [(ix[r["nta_code"]], ix[r["neighbor"]]) for r in db.all("SELECT nta_code, neighbor FROM nta_adjacency")
+             if r["nta_code"] in ix and r["neighbor"] in ix]
+    Xr = np.array([[np.nan if v is None else float(v) for v in x["x"]] for x in implied], dtype=float)
+    mean = np.nanmean(Xr, 0)
+    sd = np.nanstd(Xr, 0)
+    sd[~(sd > 0)] = 1.0
+    mean = np.nan_to_num(mean)
+    Z = np.where(np.isnan(Xr), 0.0, (Xr - mean) / sd)
+    y = np.array([_clip(x["log_implied"]) for x in implied])
+    f = bym2.fit(y, Z, np.array([ix[x["nta_code"]] for x in implied]), len(codes), edges)
+    n_by = defaultdict(int)
     for x in implied:
-        by[x["nta_code"]].append((_clip(x["log_implied"]), 1.0))
-    codes = {r["nta_code"] for r in db.all("SELECT nta_code FROM nta_multiples")} | set(by)
-    res = {}
-    for c in codes:
-        nb = [p for n in adj.get(c, []) for p in by.get(n, [])]
-        mu, w, sd = _shrink(by.get(c, []), nb, 0.0)
-        res[c] = {"multiple": round(math.exp(mu), 4), "n": len(by.get(c, [])), "eff_weight": round(w, 2),
-                  "spread": round(sd, 3) if sd is not None else None}
+        n_by[x["nta_code"]] += 1
+    res = {c: {"multiple": round(math.exp(f["area_log"][i]), 4), "n": n_by[c], "eff_weight": float(n_by[c]),
+               "spread": round(f["sigma_e"], 3), "se": round(f["area_se"][i], 4)} for c, i in ix.items()}
+    res["_lot_model"] = {"features": lotmult.FEATURES, "mean": mean.tolist(), "sd": sd.tolist(), "beta": f["beta"],
+                         "beta_sd": f["beta_sd"], "b0": f["b0"], "sigma_e": f["sigma_e"], "sigma_u": f["sigma_u"],
+                         "rho": f["rho"], "sales": f["n"], "areas": len(codes), "model": "BYM2 + lot features"}
     return res
 
 
 def write_fee_multiples(res: dict[str, dict], who: str, notes: str):
+    lm = res.get("_lot_model")
+    if lm is not None:
+        db.run("DELETE FROM model_registry WHERE name = 'fee_lot_multiple' RETURNING name")
+        db.run("""INSERT INTO model_registry (name, version, kind, metrics, active, notes) VALUES
+                  ('fee_lot_multiple', %s, 'bym2', %s, true, %s) RETURNING name""",
+               (f"bym2-{date.today().isoformat()}", db.J(lm), notes))
+        lotmult.reset()
     for c, m in res.items():
-        db.run("""INSERT INTO nta_multiples (nta_code, multiple, comp_count, spread, approved_by, notes, is_placeholder, updated_at)
-                  VALUES (%s,%s,%s,%s,%s,%s,%s,now())
+        if c.startswith("_"):
+            continue
+        db.run("""INSERT INTO nta_multiples (nta_code, multiple, comp_count, spread, approved_by, notes, is_placeholder, se, updated_at)
+                  VALUES (%s,%s,%s,%s,%s,%s,%s,%s,now())
                   ON CONFLICT (nta_code) DO UPDATE SET multiple = EXCLUDED.multiple, comp_count = EXCLUDED.comp_count,
                     spread = EXCLUDED.spread, approved_by = EXCLUDED.approved_by, notes = EXCLUDED.notes,
-                    is_placeholder = EXCLUDED.is_placeholder, updated_at = now() RETURNING nta_code""",
-               (c, m["multiple"], m["n"], m["spread"], who, notes, m["eff_weight"] == 0))
+                    is_placeholder = EXCLUDED.is_placeholder, se = EXCLUDED.se, updated_at = now() RETURNING nta_code""",
+               (c, m["multiple"], m["n"], m["spread"], who, notes, False, m.get("se")))
         db.run("INSERT INTO nta_multiple_history (nta_code, multiple, changed_by, notes) VALUES (%s,%s,%s,%s) RETURNING id",
                (c, m["multiple"], who, notes))
 
 
-def fee_error(implied_eval: list[dict], mults: dict[str, float]) -> float:
-    """Median |log(predicted / actual)| where predicted = base x subject NTA multiple."""
-    errs = [abs(x["log_implied"] - math.log(mults.get(x["nta_code"], 1.0))) for x in implied_eval]
+def fee_error(implied_eval: list[dict], res: dict) -> float:
+    """Median |log(predicted / actual)| where predicted = base x the subject's fee multiple (area x lot part).
+    res = fee_multiples_from output ({} = no multiple)."""
+    lm = res.get("_lot_model")
+    errs = []
+    for x in implied_eval:
+        m = res.get(x["nta_code"], {}).get("multiple", 1.0) if res else 1.0
+        lot = sum(b * v for b, v in zip(lm["beta"], lotmult.standardize(x["x"], lm))) if lm else 0.0
+        errs.append(abs(x["log_implied"] - math.log(m) - lot))
     return round(statistics.median(errs), 4) if errs else None
 
 
@@ -113,7 +143,7 @@ def calibrate_fee(who: str = "calibrate_v2", iterations: int = 3, log=print) -> 
         write_fee_multiples(res, who, f"holdout fit iteration {it + 1}")
     test = fee_implied(2025)
     holdout = {"sales": len(test), "error_uncalibrated": fee_error(test, {}),
-               "error_calibrated": fee_error(test, {k: v["multiple"] for k, v in res.items()})}
+               "error_calibrated": fee_error(test, res)}
     log(f"  fee holdout (2025-26 sales, n={holdout['sales']}): median |log error| {holdout['error_uncalibrated']} -> {holdout['error_calibrated']}")
     for it in range(iterations):
         impl = fee_implied(2018)
