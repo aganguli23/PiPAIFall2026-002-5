@@ -33,3 +33,6 @@
     th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--line); }
     th { font-size: 12px; color: var(--muted); font-weight: 600; }
     .hidden { display: none; }
+
+th.sortable { cursor: pointer; user-select: none; }
+th.sortable:hover { color: var(--ink); }

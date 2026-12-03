@@ -49,9 +49,18 @@ function ResultCard({ kind, r }) {
   );
 }
 
+// comps table columns: [field to sort by (null = not sortable), header]
+const COMP_COLUMNS = [["sale_date", "Sale date"], [null, "BBL"], ["price_per_bsf", "$/BSF"], ["distance_km", "Distance"], ["weight", "Weight"]];
+
 function Results({ data, title }) {
   const ref = useRef(null);
+  const [sort, setSort] = useState({ key: "weight", asc: false });   // default: the comps' model order, heaviest first
   useEffect(() => { ref.current?.scrollIntoView({ behavior: "smooth" }); }, [data]);
+  const sortBy = (key) => setSort((s) => ({ key, asc: s.key === key ? !s.asc : true }));
+  const comps = [...(data.result.fee.comps || [])].sort((a, b) => {
+    const x = a[sort.key], y = b[sort.key];
+    return (x < y ? -1 : x > y ? 1 : 0) * (sort.asc ? 1 : -1);
+  });
   return (
     <section ref={ref}>
       <h2>{title}</h2>
@@ -63,10 +72,17 @@ function Results({ data, title }) {
         {["fee", "ground_lease", "air_rights"].map((k) => <ResultCard key={k} kind={k} r={data.result[k]} />)}
       </div>
       <h2>The 5 comps behind the land value</h2>
+      <p className="small">Click a column header to sort; click it again to reverse.</p>
       <table>
-        <thead><tr><th>Sale date</th><th>BBL</th><th>$/BSF</th><th>Distance</th><th>Weight</th></tr></thead>
+        <thead><tr>
+          {COMP_COLUMNS.map(([key, label]) => (
+            <th key={key} className={key ? "sortable" : ""} onClick={() => key && sortBy(key)}>
+              {label}{sort.key === key ? (sort.asc ? " ▲" : " ▼") : ""}
+            </th>
+          ))}
+        </tr></thead>
         <tbody>
-          {(data.result.fee.comps || []).map((c) => (
+          {comps.map((c) => (
             <tr key={c.sale_id}><td>{c.sale_date}</td><td>{c.bbl}</td><td>{usd(c.price_per_bsf)}</td><td>{c.distance_km} km</td>
               <td>{Math.round(c.weight * 100)}%</td></tr>
           ))}
