@@ -1,0 +1,112 @@
+[
+ {
+  "bbl": "1008400081",
+  "address": "58 West 39th Street",
+  "borough": "Manhattan",
+  "neighborhood": "Midtown-Times Square",
+  "asking": {
+   "fee": 19300000,
+   "ground_lease": 592000,
+   "air_rights": 11300000
+  }
+ },
+ {
+  "bbl": "1006990014",
+  "address": "533 West 27th Street",
+  "borough": "Manhattan",
+  "neighborhood": "Chelsea-Hudson Yards",
+  "asking": {
+   "fee": 28300000,
+   "ground_lease": 890000,
+   "air_rights": 19900000
+  }
+ },
+ {
+  "bbl": "1010930028",
+  "address": "605 West 45th Street",
+  "borough": "Manhattan",
+  "neighborhood": "Hell's Kitchen",
+  "asking": {
+   "fee": 7780000,
+   "ground_lease": 116000,
+   "air_rights": 5430000
+  }
+ },
+ {
+  "bbl": "1015300003",
+  "address": "1495 3rd Avenue",
+  "borough": "Manhattan",
+  "neighborhood": "Upper East Side-Yorkville",
+  "asking": {
+   "fee": 13100000,
+   "ground_lease": 333000,
+   "air_rights": 6710000
+  }
+ },
+ {
+  "bbl": "1019290023",
+  "address": "217 West 123rd Street",
+  "borough": "Manhattan",
+  "neighborhood": "Harlem (South)",
+  "asking": {
+   "fee": 1470000,
+   "ground_lease": 86700,
+   "air_rights": 1300000
+  }
+ },
+ {
+  "bbl": "3005550005",
+  "address": "155 King Street",
+  "borough": "Brooklyn",
+  "neighborhood": "Carroll Gardens-Cobble Hill-Gowanus-Red Hook",
+  "asking": {
+   "fee": 10700000,
+   "ground_lease": 348000,
+   "air_rights": 6120000
+  }
+ },
+ {
+  "bbl": "3024180001",
+  "address": "333 Bedford Avenue",
+  "borough": "Brooklyn",
+  "neighborhood": "Williamsburg",
+  "asking": {
+   "fee": 3240000,
+   "ground_lease": 70100,
+   "air_rights": 553000
+  }
+ },
+ {
+  "bbl": "3022320071",
+  "address": "95 Lynch Street",
+  "borough": "Brooklyn",
+  "neighborhood": "South Williamsburg",
+  "asking": {
+   "fee": 1330000,
+   "ground_lease": 50800,
+   "air_rights": 653000
+  }
+ },
+ {
+  "bbl": "3032650006",
+  "address": "281 Evergreen Avenue",
+  "borough": "Brooklyn",
+  "neighborhood": "Bushwick (West)",
+  "asking": {
+   "fee": 1240000,
+   "ground_lease": 27500,
+   "air_rights": 924000
+  }
+ },
+ {
+  "bbl": "3069950074",
+  "address": "2706 West 16th Street",
+  "borough": "Brooklyn",
+  "neighborhood": "Coney Island-Sea Gate",
+  "asking": {
+   "fee": 3690000,
+   "ground_lease": 148000,
+   "air_rights": 1140000
+  }
+ }
+]
