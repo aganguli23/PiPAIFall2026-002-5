@@ -152,7 +152,7 @@
     function show(d) {
       $("lot-title").textContent = current && current.bbl === d.bbl ? `${current.address}, ${current.borough}` : `BBL ${d.bbl}`;
       $("lot-line").textContent = `BBL ${d.bbl} · ${d.neighborhood}, ${d.borough} · zoning ${d.zoning} · ` +
-        `${d.buildable_sf.toLocaleString("en-US")} buildable SF · valued as of ${d.as_of}`;
+        `${d.buildable_sf.toLocaleString("en-US")} buildable SF · valued as of ${d.as_of} (data snapshot)`;
       $("results").innerHTML = ["fee", "ground_lease", "air_rights"].map((k) => card(k, d.result[k])).join("");
       $("comps").tBodies[0].innerHTML = (d.result.fee.comps || []).map((c) =>
         `<tr><td>${c.sale_date}</td><td>${c.bbl}</td><td>${usd(c.price_per_bsf)}</td><td>${c.distance_km} km</td><td>${Math.round(c.weight * 100)}%</td></tr>`).join("");

@@ -16,6 +16,10 @@ import valuation_rules  # noqa: E402
 
 DATABASE_URL = os.environ.get("LOTWISE_DATABASE_URL") or os.environ.get("DATABASE_URL") or "postgresql:///lotwise_simple"
 BASE = "/lotwise"
+# Valuation date. The database is a fixed snapshot (sales through September 2026, models fitted 2026-12-03), so every
+# valuation is made as of the snapshot date: the 2-year comp window then always covers the data and the 10 examples always
+# give the same results. Set LOTWISE_AS_OF to change it when the data is refreshed.
+AS_OF = date.fromisoformat(os.environ.get("LOTWISE_AS_OF", "2026-12-03"))
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 app = Flask(__name__, static_folder=None)
@@ -38,7 +42,12 @@ def index():
 
 @app.get(f"{BASE}/api/health")
 def health():
-    return jsonify(ok=True)
+    """Up and able to read the database."""
+    try:
+        n = query("SELECT count(*) AS n FROM dev_site_sales WHERE usable_for_model")[0]["n"]
+        return jsonify(ok=True, sales=n, as_of=str(AS_OF))
+    except Exception:
+        return jsonify(ok=False, error="database unavailable"), 503
 
 
 @app.get(f"{BASE}/api/sample")
@@ -112,7 +121,7 @@ def value():
     bbl = "".join(ch for ch in str(body.get("bbl") or "") if ch.isdigit())
     if len(bbl) != 10:
         return jsonify(error="A BBL has 10 digits: borough (1), block (5), lot (4)."), 400
-    as_of = date.today()
+    as_of = AS_OF
     with psycopg.connect(DATABASE_URL, row_factory=dict_row) as cx:
         lot = cx.execute(LOT_SQL, (bbl,)).fetchone()
         if not lot:
