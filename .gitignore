@@ -1,12 +1,7 @@
 __pycache__/
 *.pyc
 .venv/
-node_modules/
-web/dist/
 .env
 .env.*
 *.dump
-deploy/backups/
-pipelines/.cache/
 .DS_Store
-catboost_info/

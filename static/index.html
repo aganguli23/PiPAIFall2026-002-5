@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Lotwise</title>
+  <style>
+    body { font-family: system-ui, sans-serif; margin: 0; padding: 24px 16px; background: #f7f7f5; color: #1d1d1b; }
+    main { max-width: 640px; margin: 0 auto; }
+    table { border-collapse: collapse; width: 100%; background: #fff; }
+    th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid #e3e3df; }
+    th { font-size: 13px; color: #5c5c57; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Lotwise</h1>
+    <p>A sample of 3 rows from the <code>dev_site_sales</code> table.</p>
+    <table id="sample"><thead></thead><tbody><tr><td>Loading…</td></tr></tbody></table>
+  </main>
+  <script>
+    fetch("api/sample").then((r) => r.json()).then((d) => {
+      const t = document.getElementById("sample");
+      t.tHead.innerHTML = "<tr>" + d.columns.map((c) => `<th>${c}</th>`).join("") + "</tr>";
+      t.tBodies[0].innerHTML = d.rows.map((r) => "<tr>" + d.columns.map((c) => `<td>${r[c]}</td>`).join("") + "</tr>").join("");
+    });
+  </script>
+</body>
+</html>
