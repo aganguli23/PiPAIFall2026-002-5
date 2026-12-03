@@ -7,7 +7,7 @@ from datetime import date
 
 from fpdf import FPDF
 
-TAB = {"fee": "Fee sale", "air_rights": "Air rights sale", "ground_lease": "Ground lease (year-1 rent)", "fundamental": "Income property"}
+TAB = {"fee": "Fee sale", "air_rights": "Air rights sale", "ground_lease": "Ground lease (year-1 rent)"}
 
 
 def _money(v) -> str:
@@ -85,11 +85,6 @@ def build_pdf(valuation: dict, comps: list[dict], siblings: list[dict] | None = 
         for i, st in enumerate(e["steps"], 1):
             pdf.cell(130, 5, _t(f"{i}. {st.get('label')}"))
             pdf.cell(0, 5, _t(_step(st)), new_x="LMARGIN", new_y="NEXT")
-    elif valuation["engine"] == "fundamental":
-        pdf.ln(3)
-        pdf.set_font("Helvetica", "", 9)
-        pdf.cell(0, 5, _t(f"Annual net operating income {_money(e.get('noi'))} / cap rate {float(e.get('cap_rate') or 0) * 100:.2f}%"),
-                 new_x="LMARGIN", new_y="NEXT")
 
     included = [c for c in comps if c.get("included", True)]
     if included:

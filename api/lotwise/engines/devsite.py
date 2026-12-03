@@ -10,8 +10,8 @@
 - Comps base: always 5 fee development-site sales from the 2 years before the valuation date, chosen by the comp picker
   (ranker.py). Each comp's $/BSF is divided by its own NTA's multiple first, so a pricier neighborhood does not leak into
   the subject. The subject's multiple is applied once.
-- Structure multiples come from calibration on real Manhattan comps (nta_structure_multiples), shrunk toward the broker
-  priors (air rights 0.50, ground lease 0.04) and toward adjacent NTAs. Ground lease and air rights cover Manhattan only.
+- Structure multiples come from calibration on real Manhattan and Brooklyn comps (nta_structure_multiples), shrunk toward the broker
+  priors (air rights 0.50, ground lease 0.04) and toward adjacent NTAs. Ground lease and air rights cover Manhattan and Brooklyn.
 - Synthetic comps never enter a seller's valuation. The blend weights were tuned by leave-one-out backtests.
 """
 import math
@@ -26,11 +26,12 @@ from .structure_ranker import get_structure_ranker
 
 STRUCTURES = ("fee", "ground_lease", "air_rights")
 LABEL = {"fee": "Fee sale", "air_rights": "Air rights sale", "ground_lease": "Ground lease"}
-MANHATTAN_ONLY = ("ground_lease", "air_rights")
+STRUCTURE_ONLY = ("ground_lease", "air_rights")
+STRUCTURE_BOROUGHS = ("1", "3")   # Manhattan and Brooklyn have real ground lease / air rights deals
 
 
-def is_manhattan(subject: dict) -> bool:
-    return str(subject.get("bbl") or "").startswith("1")
+def covers_structures(subject: dict) -> bool:
+    return str(subject.get("bbl") or "")[:1] in STRUCTURE_BOROUGHS
 
 
 def _sale_rows(sale_ids: list[str], subject: dict, as_of) -> list[dict]:
@@ -206,9 +207,9 @@ def value_devsite(subject: dict, structures: list[str], as_of: str | None = None
     fee_spread = f["spread"] if f["spread"] is not None else 0.35
     out = []
     for s in [x for x in (structures or ["fee"]) if x in STRUCTURES]:
-        if s in MANHATTAN_ONLY and not is_manhattan(subject):
+        if s in STRUCTURE_ONLY and not covers_structures(subject):
             out.append({"structure": s, "unavailable": True,
-                        "message": f"{LABEL[s]} valuations cover Manhattan lots for now. The fee value is shown instead."})
+                        "message": f"{LABEL[s]} valuations cover Manhattan and Brooklyn lots for now. The fee value is shown instead."})
             continue
         w = list(warnings)
         steps = [
@@ -228,7 +229,7 @@ def value_devsite(subject: dict, structures: list[str], as_of: str | None = None
             su = structure_per_unit(s, f["fee_ppbsf"], mult, near)
             per_unit, sway = su["per_unit"], (su["per_unit"] / su["anchor"] - 1) if su["anchor"] else 0.0
             src_note = {"nta": f"Calibrated from {msrc['n_comps']} real deals in this NTA, its neighbors and the broker prior.",
-                        "manhattan": "Manhattan-wide level (no deals in or near this NTA).",
+                        "level": "Manhattan and Brooklyn level (no deals in or near this NTA).",
                         "prior": "Broker prior (calibration pending)."}[msrc["kind"]]
             unit_word = "$/rights SF" if s == "air_rights" else "$/BSF per year"
             steps.append({"key": "multiple", "value": round(mult, 4), "unit": "x", "note": src_note,

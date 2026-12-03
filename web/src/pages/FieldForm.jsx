@@ -1,17 +1,10 @@
 import { label } from "../api.js";
 
-// Mirrors api/lotwise/intake_fields.py rules (which fields are shown / required).
-const RULE_USES = {
-  fund_residential: ["multifamily", "mixed_use"],
-  fund_commercial: ["office", "retail", "mixed_use", "hotel"],
-  fund_industrial: ["industrial"],
-  fund_parking: ["parking"],
-};
+// Mirrors api/lotwise/intake_fields.py rules (which fields are shown / required). Development sites only.
 export function ruleTrue(rule, f) {
   if (rule === "not_vacant") return f.is_vacant === false;
-  if (rule === "development_site" || rule === "fundamental") return f.valuation_type === rule;
-  if (RULE_USES[rule]) return f.valuation_type === "fundamental" && RULE_USES[rule].includes(f.use_case);
-  if (rule === "air_rights") return f.valuation_type === "development_site" && (f.sale_structures || []).includes("air_rights");
+  if (rule === "development_site") return true;
+  if (rule === "air_rights") return (f.sale_structures || []).includes("air_rights");
   return true;
 }
 export const isShown = (field, f) => !field.show || ruleTrue(field.show, f);

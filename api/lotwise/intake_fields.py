@@ -1,5 +1,5 @@
-"""The seller intake field schema. One definition drives the AI conversation, the review form,
-the red outlines (missing fields) and validation. Account fields live on the sign-up screen."""
+"""The seller intake field schema (core service: development sites only). One definition drives the form, the red
+outlines (missing fields) and validation."""
 
 USE_CASES = ["multifamily", "office", "retail", "hotel", "industrial", "mixed_use", "community_facility", "parking"]
 CURRENT_USES = ["vacant_land", "parking_lot", "one_story_building", "occupied_building", "other"]
@@ -8,9 +8,6 @@ STRUCTURES = ["fee", "ground_lease", "air_rights"]
 # kind: text | number | date | select | multiselect | bool | list | textarea
 # required: True / False / "if:<rule>"; show: always unless "show" rule says otherwise
 FIELDS = [
-    {"key": "valuation_type", "label": "What kind of valuation", "kind": "select",
-     "options": ["development_site", "fundamental"], "required": True,
-     "ask": "Is this a development site you want valued on what can be built, or an existing income property?"},
     {"key": "address", "label": "Property address", "kind": "text", "required": True,
      "ask": "What's the property's address?"},
     {"key": "additional_lots", "label": "Other lots in the same sale (addresses or BBLs)", "kind": "list", "required": False,
@@ -48,37 +45,18 @@ FIELDS = [
     {"key": "air_rights_sf", "label": "Air rights SF to sell (blank = all unused rights)", "kind": "number", "required": False,
      "show": "air_rights",
      "ask": "Roughly how many square feet of air rights do you want to sell? If you're not sure, I'll value all the unused rights on the lot."},
-    {"key": "use_case", "label": "Property use case", "kind": "select", "options": USE_CASES,
-     "required": "if:fundamental", "show": "fundamental", "ask": "What's the property used for today?"},
-    {"key": "cap_rate", "label": "Cap rate (%)", "kind": "number", "required": "if:fundamental", "show": "fundamental",
-     "ask": "What cap rate should I use?"},
-    {"key": "residential_rent", "label": "Annual net residential rent ($/yr)", "kind": "number",
-     "required": "if:fund_residential", "show": "fund_residential", "ask": "What's the annual residential rent, net of expenses?"},
-    {"key": "commercial_rent", "label": "Annual net commercial rent ($/yr)", "kind": "number",
-     "required": "if:fund_commercial", "show": "fund_commercial", "ask": "What's the annual commercial rent, net of expenses?"},
-    {"key": "industrial_rent", "label": "Annual net industrial rent ($/yr)", "kind": "number",
-     "required": "if:fund_industrial", "show": "fund_industrial", "ask": "What's the annual industrial rent, net of expenses?"},
-    {"key": "parking_rent", "label": "Annual net parking rent ($/yr)", "kind": "number",
-     "required": "if:fund_parking", "show": "fund_parking", "ask": "What's the annual parking income, net of expenses?"},
-    {"key": "parking_sf", "label": "Parking SF", "kind": "number", "required": "if:fund_parking", "show": "fund_parking",
-     "ask": "How many square feet of parking?"},
 ]
 FIELD_KEYS = {f["key"] for f in FIELDS}
-RULE_USES = {"fund_residential": {"multifamily", "mixed_use"}, "fund_commercial": {"office", "retail", "mixed_use", "hotel"},
-             "fund_industrial": {"industrial"}, "fund_parking": {"parking"}}
 SKIP = "__skip__"   # an optional field the seller chose to leave empty ("None / skip")
 
 
 def rule_true(rule: str, f: dict) -> bool:
-    vt = f.get("valuation_type")
     if rule == "not_vacant":
         return f.get("is_vacant") is False
-    if rule in ("development_site", "fundamental"):
-        return vt == rule
-    if rule in RULE_USES:
-        return vt == "fundamental" and f.get("use_case") in RULE_USES[rule]
+    if rule == "development_site":
+        return True
     if rule == "air_rights":
-        return vt == "development_site" and "air_rights" in (f.get("sale_structures") or [])
+        return "air_rights" in (f.get("sale_structures") or [])
     return True
 
 

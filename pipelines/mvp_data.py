@@ -8,8 +8,8 @@ sales2026  DOF rolling sales (usep-8jbt), vacant land (class V*) over $100K from
            BBL from borough/block/lot, PLUTO zoning and lot area, zoning-table FAR -> BSF, multi-lot sales grouped by
            date + borough + price, usable = every lot's FAR resolved, outlier = land < 1,000 SF or $/BSF outside the
            borough's 1st-99th percentile. Adds NTA 2020 (point in polygon), subway distance, DOB NB filings, foot traffic.
-structure  lotwise/data-structure-comps/lotwise_structure_comps_manhattan.json -> structure_comps (321 usable rows:
-           108 real, 214 synthetic tagged is_synthetic). Upserts on source_ref, so re-running is safe."""
+structure  lotwise/data-structure-comps/lotwise_structure_comps_mn_bk.json -> structure_comps (v4: Manhattan + Brooklyn, real only;
+           synthetic rows, if any, are tagged is_synthetic). Upserts on source_ref, so re-running is safe."""
 import argparse
 import json
 import math
@@ -22,7 +22,7 @@ from psycopg.types.json import Jsonb
 
 APP = Path(__file__).resolve().parents[1]
 ROOT = APP.parents[1]
-COMPS_JSON = ROOT / "lotwise" / "data-structure-comps" / "lotwise_structure_comps_manhattan.json"
+COMPS_JSON = ROOT / "lotwise" / "data-structure-comps" / "lotwise_structure_comps_mn_bk.json"
 ENV = {}
 for line in open(ROOT / ".env"):
     line = line.strip()
@@ -240,7 +240,7 @@ def step_sales2026(cx, polys):
 
 # ---------------------------------------------------------------- structure comps
 def step_structure(cx):
-    print("structure comps (Manhattan handoff) ...", flush=True)
+    print("structure comps (Manhattan + Brooklyn handoff) ...", flush=True)
     d = json.load(open(COMPS_JSON))
     comps = {c["comp_id"]: c for c in d["comps"]}
     n = {"real": 0, "synthetic": 0}

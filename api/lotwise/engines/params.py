@@ -15,7 +15,6 @@ DEFAULTS = {
                         "anchor_k": {"air_rights": 0.25, "ground_lease": 2.0},
                         "prior_n": {"air_rights": 3.0, "ground_lease": 12.0}, "neighbor_w": 0.5,
                         "band_log": {"air_rights": 0.46, "ground_lease": 0.90}},
-    "fundamental": {"range_pct": 0.10},
 }
 # Broker priors the structure multiples shrink toward: air rights price / fee land value per BSF, ground lease year-1
 # rent / fee land value. Fee is 1.0 by definition.
@@ -42,7 +41,7 @@ def structure_factor(structure: str) -> tuple[float, bool]:
 
 
 def structure_multiple(nta_code: str | None, structure: str) -> tuple[float, dict]:
-    """Calibrated multiple for a structure in an NTA. Falls back to the Manhattan-wide level, then the broker prior."""
+    """Calibrated multiple for a structure in an NTA. Falls back to the Manhattan + Brooklyn level, then the broker prior."""
     row = db.one("SELECT multiple, n_comps, eff_weight, spread, prior FROM nta_structure_multiples WHERE nta_code = %s AND structure = %s",
                  (nta_code, structure))
     if row:
@@ -50,5 +49,5 @@ def structure_multiple(nta_code: str | None, structure: str) -> tuple[float, dic
                                         "spread": float(row["spread"]) if row["spread"] is not None else None}
     sf, placeholder = structure_factor(structure)
     if not placeholder:
-        return sf, {"kind": "manhattan", "n_comps": 0, "eff_weight": 0.0, "spread": None}
+        return sf, {"kind": "level", "n_comps": 0, "eff_weight": 0.0, "spread": None}
     return PRIORS[structure], {"kind": "prior", "n_comps": 0, "eff_weight": 0.0, "spread": None}

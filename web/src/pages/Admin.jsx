@@ -3,8 +3,7 @@ import { NavLink, Route, Routes } from "react-router-dom";
 import { api, label, money, num } from "../api.js";
 
 const TABS = [
-  ["", "Overview"], ["gl", "Ground-lease queue"], ["air", "Air-rights queue"], ["press", "Press deals"],
-  ["calibration", "Calibration workbench"], ["multiples", "NTA multiples"], ["structure", "Structure factors & comps"],
+  ["", "Overview"], ["calibration", "Calibration workbench"], ["multiples", "NTA multiples"], ["structure", "Structure factors & comps"],
   ["quality", "Model quality"], ["models", "Models & settings"],
 ];
 
@@ -14,15 +13,10 @@ export default function Admin() {
       <nav className="tabs">{TABS.map(([p, t]) => <NavLink key={p} end to={`/admin/${p}`}>{t}</NavLink>)}</nav>
       <Routes>
         <Route index element={<Overview />} />
-        <Route path="gl" element={<Queue queue="ground_lease" />} />
-        <Route path="air" element={<Queue queue="air_rights" />} />
-        <Route path="press" element={<Press />} />
         <Route path="calibration" element={<Calibration />} />
         <Route path="quality" element={<Quality />} />
         <Route path="multiples" element={<Multiples />} />
         <Route path="structure" element={<Structure />} />
-        <Route path="partners" element={<Partners />} />
-        <Route path="market" element={<Market />} />
         <Route path="models" element={<Models />} />
       </Routes>
     </div>
@@ -39,67 +33,10 @@ function Overview() {
       <div className="facts">{Object.entries(s).map(([k, v]) => <div key={k}>{label(k)}<b>{num(v)}</b></div>)}</div>
       <h4>Your next steps</h4>
       <ol>
-        <li>Retrain the comp picker on the Mac (<code>models/train_simple_picker.py</code>, see <code>models/README.md</code>), then redeploy.</li>
-        <li>Review the ground-lease and air-rights queues (mark yes/no, enter price and SF from the document) and add traded.co / The Real Deal deals under Press deals.</li>
-        <li>Reverse-value each verified deal in the Calibration workbench (fee, ground lease, air rights) and run the batch on sold development sites.</li>
-        <li>Set NTA multiples from the per-NTA summary and the two structure factors; promote verified deals to structure comps.</li>
-        <li>Add desk-research partners (specialties, boroughs, deal history), log handoff outcomes, then train the referral matcher.</li>
-        <li>Train the hybrid LSTM price forecast and turn on valuation history.</li>
+        <li>Retrain the comp picker (<code>models/train_simple_picker.py</code>) and the structure picker (<code>models/train_structure_ranker.py</code>) on the Mac, then redeploy.</li>
+        <li>Run the calibration (NTA multiples, structure comps backfill, structure multiples by NTA with the pull from adjacent NTAs, backtest) and review it in the Calibration workbench.</li>
+        <li>Check the held-out accuracy under Model quality before switching a model on in Models &amp; settings.</li>
       </ol>
-    </section>
-  );
-}
-
-function Queue({ queue }) {
-  const [status, setStatus] = useState("pending");
-  const [data, setData] = useState({ total: 0, rows: [] });
-  const [offset, setOffset] = useState(0);
-  const load = () => api.get(`/admin/queues/${queue}?status=${status}&limit=25&offset=${offset}`).then(setData);
-  useEffect(() => { load(); }, [queue, status, offset]);
-  const mark = async (doc, st) => {
-    const extra = st === "yes" ? { price: prompt("Price (if known)") || null, sf: prompt(queue === "air_rights" ? "SF transferred (if known)" : "Lease SF / BSF (if known)") || null, notes: prompt("Notes") || null } : {};
-    await api.patch(`/admin/queues/item/${doc}`, { status: st, review: extra });
-    load();
-  };
-  const promote = async (r) => {
-    const rv = r.review || {};
-    try {
-      await api.post(`/admin/queues/item/${r.document_id}/promote`, { price: rv.price ? Number(rv.price) : null, sf: rv.sf ? Number(rv.sf) : null, notes: rv.notes || null });
-      alert("Saved as a structure comp" + (rv.price && rv.sf ? " (verified: it will sway nearby valuations)." : " (listed only: add price and SF to let it sway valuations)."));
-    } catch (x) { alert(x.message); }
-  };
-  return (
-    <section className="card">
-      <h3>{queue === "ground_lease" ? "Ground-lease review queue (LEAS + MLEA)" : "Air-rights review queue (DEVR + AIRRIGHT)"}</h3>
-      <p className="muted small">Index data from the ACRIS API only. Open each document and decide. Nothing here is OCR'd.</p>
-      <div className="row">
-        {["pending", "yes", "no", "unsure"].map((st) => <button key={st} className={"chip" + (status === st ? " on" : "")} onClick={() => { setStatus(st); setOffset(0); }}>{st}</button>)}
-        <span className="muted">{data.total} documents</span>
-      </div>
-      <table>
-        <thead><tr><th>Date</th><th>Type</th><th>Amount</th><th>BBLs / addresses</th><th>Parties</th><th>Remarks</th><th>Docs</th><th>Decision</th></tr></thead>
-        <tbody>
-          {data.rows.map((r) => (
-            <tr key={r.document_id}>
-              <td>{r.document_date}</td><td>{r.doc_type}{r.air_rights_flag ? " · air flag" : ""}</td><td>{money(r.amount)}</td>
-              <td className="small">{(r.addresses || []).join("; ")}<br />{(r.bbls || []).join(", ")}</td>
-              <td className="small">{(r.parties || []).map((p) => `${p.type === "1" ? "P1" : "P2"}: ${p.name}`).join(" · ")}</td>
-              <td className="small">{r.remarks}</td>
-              <td><a href={r.detail_url} target="_blank" rel="noreferrer">detail</a> · <a href={r.image_url} target="_blank" rel="noreferrer">image</a></td>
-              <td className="nowrap">
-                {status === "yes" && <button className="chip on" onClick={() => promote(r)}>→ structure comp</button>}
-                <button className="chip" onClick={() => mark(r.document_id, "yes")}>yes</button>
-                <button className="chip" onClick={() => mark(r.document_id, "no")}>no</button>
-                <button className="chip" onClick={() => mark(r.document_id, "unsure")}>?</button>
-              </td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-      <div className="row">
-        <button className="secondary small" disabled={offset === 0} onClick={() => setOffset(Math.max(0, offset - 25))}>Prev</button>
-        <button className="secondary small" disabled={offset + 25 >= data.total} onClick={() => setOffset(offset + 25)}>Next</button>
-      </div>
     </section>
   );
 }
@@ -125,26 +62,6 @@ function SimpleForm({ fields, onSubmit, submitLabel }) {
 }
 
 const clean = (f) => Object.fromEntries(Object.entries(f).filter(([, v]) => v !== "" && v != null).map(([k, v]) => [k, ["price", "sf", "sale_price", "sf_override", "implied_multiple"].includes(k) ? Number(v) : v]));
-
-function Press() {
-  const [rows, setRows] = useState([]);
-  const load = () => api.get("/admin/press-deals").then(setRows);
-  useEffect(() => { load(); }, []);
-  return (
-    <section className="card">
-      <h3>Press deals (traded.co, The Real Deal)</h3>
-      <SimpleForm submitLabel="Add deal" onSubmit={async (f) => { await api.post("/admin/press-deals", clean(f)); load(); }}
-        fields={[["source", "Source", null, ["traded.co", "therealdeal", "other"]], ["url", "Article URL"], ["deal_date", "Deal date", "date"],
-          ["address", "Address"], ["bbl", "BBL"], ["structure", "Structure", null, ["fee", "ground_lease", "air_rights"]],
-          ["price", "Price", "number"], ["sf", "SF", "number"], ["notes", "Notes"]]} />
-      <table>
-        <thead><tr><th>Date</th><th>Source</th><th>Address</th><th>Structure</th><th>Price</th><th>SF</th><th>By</th><th></th></tr></thead>
-        <tbody>{rows.map((r) => <tr key={r.id}><td>{r.deal_date}</td><td>{r.url ? <a href={r.url} target="_blank" rel="noreferrer">{r.source}</a> : r.source}</td><td>{r.address}</td><td>{label(r.structure)}</td><td>{money(r.price)}</td><td>{num(r.sf)}</td><td>{r.entered_by}</td>
-          <td>{r.structure !== "fee" && <button className="chip" onClick={async () => { try { await api.post(`/admin/press-deals/${r.id}/promote`); alert("Saved as a structure comp."); } catch (x) { alert(x.message); } }}>→ structure comp</button>}</td></tr>)}</tbody>
-      </table>
-    </section>
-  );
-}
 
 function Calibration() {
   const [res, setRes] = useState(null);
@@ -283,84 +200,6 @@ function Structure() {
   );
 }
 
-function Partners() {
-  const [data, setData] = useState({ total: 0, rows: [], counts: [] });
-  const [type, setType] = useState("");
-  const [q, setQ] = useState("");
-  const [offset, setOffset] = useState(0);
-  const [hand, setHand] = useState([]);
-  const load = () => {
-    api.get(`/admin/partners?limit=50&offset=${offset}${type ? "&partner_type=" + type : ""}${q ? "&q=" + encodeURIComponent(q) : ""}`).then(setData);
-    api.get("/admin/handoffs").then(setHand);
-  };
-  useEffect(() => { load(); }, [type, offset]);
-  const types = ["listing_broker", "appraiser", "valuation_firm", "attorney", "surveyor", "photographer", "expediter", "zoning_consultant"];
-  return (
-    <>
-      <section className="card">
-        <h3>Referral partners ({num(data.total)})</h3>
-        <p className="muted small">{data.counts.map((c) => `${label(c.partner_type)} · ${c.source}: ${num(c.n)}`).join("  |  ")}</p>
-        <p className="muted small">NYS DOS licensees are the universe; desk research adds specialties, boroughs and deal history, which the matcher uses.</p>
-        <SimpleForm submitLabel="Add partner" onSubmit={async (f) => { await api.post("/admin/partners", { ...clean(f), boroughs: f.boroughs ? f.boroughs.split(",").map((s) => s.trim()) : [] }); load(); }}
-          fields={[["partner_type", "Type", null, types], ["name", "Name"], ["firm", "Firm"], ["website", "Website"], ["phone", "Phone"],
-            ["email", "Email"], ["boroughs", "Boroughs (comma separated)"], ["specialties", "Specialties"], ["license_number", "License #"], ["notes", "Source / notes"]]} />
-        <div className="row">
-          <select value={type} onChange={(e) => { setType(e.target.value); setOffset(0); }}><option value="">All types</option>{types.map((t) => <option key={t} value={t}>{label(t)}</option>)}</select>
-          <input placeholder="Search name, firm, specialty" value={q} onChange={(e) => setQ(e.target.value)} onKeyDown={(e) => e.key === "Enter" && (setOffset(0), load())} />
-          <button className="secondary small" onClick={() => { setOffset(0); load(); }}>Search</button>
-        </div>
-        <table>
-          <thead><tr><th>Type</th><th>Firm</th><th>Name</th><th>Boroughs</th><th>Specialties</th><th>Deals</th><th>License</th><th>Source</th><th></th></tr></thead>
-          <tbody>{data.rows.map((p) => <tr key={p.id}><td>{label(p.partner_type)}</td><td>{p.website ? <a href={p.website} target="_blank" rel="noreferrer">{p.firm}</a> : p.firm}</td><td>{p.name}</td>
-            <td>{(p.boroughs || []).join(", ")}</td><td className="small">{p.specialties}</td><td>{p.deals}</td><td className="small">{p.license_type} {p.license_number}</td><td>{p.source}</td>
-            <td><button className="chip" onClick={async () => { const ref = prompt("Deal (address / BBL and year)"); if (ref) { await api.post(`/admin/partners/${p.id}/deals`, { sale_ref: ref, role: prompt("Role (e.g. seller broker)") || null }); load(); } }}>+ deal</button></td></tr>)}</tbody>
-        </table>
-        <div className="row">
-          <button className="secondary small" disabled={offset === 0} onClick={() => setOffset(Math.max(0, offset - 50))}>Prev</button>
-          <button className="secondary small" disabled={offset + 50 >= data.total} onClick={() => setOffset(offset + 50)}>Next</button>
-        </div>
-      </section>
-      <section className="card">
-        <h3>Referral handoffs (outcome labels for the matcher)</h3>
-        <table><thead><tr><th>#</th><th>Valuation</th><th>Partner</th><th>Type</th><th>Score</th><th>Why</th><th>Outcome</th></tr></thead>
-          <tbody>{hand.map((h) => <tr key={h.id}><td>{h.id}</td><td>{h.label}</td><td>{h.firm || h.name}</td><td>{label(h.partner_type)}</td><td>{num(h.score, 2)}</td><td className="small">{h.reasons}</td>
-            <td><select value={h.status} onChange={async (e) => { await api.patch(`/admin/handoffs/${h.id}`, { status: e.target.value }); load(); }}>
-              {["logged", "contacted", "engaged", "declined"].map((x) => <option key={x}>{x}</option>)}</select></td></tr>)}</tbody></table>
-      </section>
-    </>
-  );
-}
-
-function Market() {
-  const [area, setArea] = useState("NYC");
-  const [gran, setGran] = useState("year");
-  const [d, setD] = useState(null);
-  useEffect(() => { api.get(`/admin/market-index?area=${encodeURIComponent(area)}&granularity=${gran}`).then(setD); }, [area, gran]);
-  if (!d) return null;
-  const pts = d.rows.map((r) => Number(r.median_ppbsf));
-  const fc = d.forecast?.forecast_ppbsf || [];
-  const all = [...pts, ...fc];
-  const max = Math.max(...all, 1), W = 760, H = 170, n = all.length || 1;
-  const xy = (v, i) => `${(i / Math.max(n - 1, 1)) * (W - 40) + 30},${H - 20 - (v / max) * (H - 40)}`;
-  return (
-    <section className="card">
-      <h3>Median development-site $/BSF</h3>
-      <div className="row">
-        <select value={area} onChange={(e) => setArea(e.target.value)}>{["NYC", ...d.areas.filter((a) => a !== "NYC")].map((a) => <option key={a}>{a}</option>)}</select>
-        <select value={gran} onChange={(e) => setGran(e.target.value)}><option value="year">Yearly</option><option value="quarter">Quarterly</option></select>
-        <span className="muted small">{d.forecast ? `Forecast: ${d.forecast.version}` : "Forecast appears here after the hybrid LSTM is trained (models/train_price_forecast.py)."}</span>
-      </div>
-      <svg className="spark" viewBox={`0 0 ${W} ${H}`}>
-        <polyline fill="none" stroke="#1f3a5f" strokeWidth="2" points={pts.map(xy).join(" ")} />
-        {fc.length > 0 && <polyline fill="none" stroke="#c0392b" strokeDasharray="5 4" strokeWidth="2" points={[pts.length - 1, ...fc.map((_, i) => pts.length + i)].map((i) => xy(all[i], i)).join(" ")} />}
-        {pts.map((v, i) => <circle key={i} cx={xy(v, i).split(",")[0]} cy={xy(v, i).split(",")[1]} r="3" fill="#1f3a5f"><title>{d.rows[i].period}: {money(v)} ({d.rows[i].n_sales} sales)</title></circle>)}
-      </svg>
-      <table><thead><tr><th>Period</th><th>Median $/BSF</th><th>Sales</th></tr></thead>
-        <tbody>{d.rows.map((r) => <tr key={r.period}><td>{r.period}</td><td>{money(r.median_ppbsf)}</td><td>{r.n_sales}</td></tr>)}</tbody></table>
-    </section>
-  );
-}
-
 function Models() {
   const [models, setModels] = useState([]);
   const [settings, setSettings] = useState([]);
@@ -422,10 +261,10 @@ function Quality() {
       </section>
       <section className="card">
         <h3>Structure valuations (leave-one-out on real deals)</h3>
-        <table><thead><tr><th>Structure</th><th>Deals</th><th>Model</th><th>0.50 / 0.04 prior only</th><th>Manhattan level only</th><th>Within 25%</th></tr></thead>
+        <table><thead><tr><th>Structure</th><th>Deals</th><th>Model</th><th>0.50 / 0.04 prior only</th><th>MN+BK level only</th><th>Within 25%</th></tr></thead>
           <tbody>{["air_rights", "ground_lease"].map((k) => bt[k] && (
             <tr key={k}><td>{label(k)}</td><td>{bt[k].n}</td><td><b>{num(bt[k].median_abs_log_error, 3)}</b></td><td>{num(bt[k].prior_only, 3)}</td>
-              <td>{num(bt[k].manhattan_level_only, 3)}</td><td>{bt[k].within_25pct != null ? Math.round(bt[k].within_25pct * 100) + "%" : "–"}</td></tr>))}</tbody></table>
+              <td>{num(bt[k].level_only, 3)}</td><td>{bt[k].within_25pct != null ? Math.round(bt[k].within_25pct * 100) + "%" : "–"}</td></tr>))}</tbody></table>
         <p className="muted small">Errors are median |log(predicted / actual)|: 0.3 means a typical miss of about 35%.</p>
       </section>
       <section className="card">

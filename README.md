@@ -1,11 +1,14 @@
 # Lotwise (final_simple)
 
-AI valuation assistant for NYC property sellers: a conversation fills in the intake, then Lotwise values the site as a
-**fee sale**, an **air rights sale** and a **ground lease** (Manhattan), with the comps and every step of the math shown.
-FastAPI + React + Postgres. Deployed on Railway.
+Valuation tool for NYC development sites: the seller fills in a short form, then Lotwise values the site as a
+**fee sale**, an **air rights sale** and a **ground lease** (Manhattan and Brooklyn), with the comps and every step of the
+math shown. FastAPI + React + Postgres. Deployed on Railway.
 
-This is the **simple** version of the comp picker. The full version (`lotwise/final`, PCA over a 360-factor lot profile +
-a CatBoost ranker) runs on the team's e2-micro. Everything else is the same.
+This is the **core service** with the **simple** comp picker: comps are scored by linear regression only (k-means gate +
+regression weights). No AI chat or voice, no income-property valuation, no ACRIS review queues, press deals or referral
+partners. The team keeps the admin Calibration workbench, NTA multiples, structure factors and comps, model quality and
+model settings. The full MVP (`lotwise/final`: PCA over a 360-factor lot profile + a CatBoost ranker, chat, referrals,
+price forecast) runs on the team's e2-micro.
 
 ## How a valuation works
 
@@ -23,11 +26,11 @@ a CatBoost ranker) runs on the team's e2-micro. Everything else is the same.
    - It went live only after beating 5 random eligible comps on held-out sales (see Admin > Model quality).
 3. **Fee value** = weighted comps $/BSF (each normalized by its neighborhood multiple) x the subject's neighborhood multiple
    x buildable SF. Neighborhood multiples are calibrated by re-valuing every completed sale as of its own date.
-4. **Air rights and ground leases (Manhattan)** blend the nearby real deals (up to 3 within 1 mile, 2 years) with a
+4. **Air rights and ground leases (Manhattan and Brooklyn)** blend the nearby real deals (up to 3 within 1 mile, 2 years) with a
    calibrated multiple of the fee land value. Air rights are priced on the SF the seller wants to sell (default: all unused
-   buildable SF). Ground leases show year-1 rent. Calibrated on 106 real OCR-verified deals. Synthetic comps are used only
-   for training and tests.
-5. **Income properties** = annual net rent / cap rate, both supplied by the seller (no defaults).
+   buildable SF). Ground leases show year-1 rent. Calibrated on 197 real OCR-verified deals (161 Manhattan, 36 Brooklyn).
+   Each Manhattan and Brooklyn NTA gets its own multiple: its own deals, a half-weight pull from the deals in adjacent NTAs
+   (so an NTA with no deals borrows from its neighbors) and the broker prior.
 
 ## The model: the Y and the Xs
 
@@ -143,10 +146,9 @@ cd api && .venv/bin/python -m uvicorn lotwise.main:app --port 8812     # http://
 cd web && npx vite build                                              # or npx vite for hot reload
 ```
 
-Configuration comes from environment variables only (never commit them): `LOTWISE_DATABASE_URL`, `ANTHROPIC_API_KEY`
-(intake assistant), `OPENAI_API_KEY` (voice), `SOCRATA_APP_TOKEN` (NYC Open Data lookups), `LOTWISE_BASE_PATH`
+Configuration comes from environment variables only (never commit them): `LOTWISE_DATABASE_URL`, `SOCRATA_APP_TOKEN` (NYC Open Data lookups), `LOTWISE_BASE_PATH`
 (default `/lotwise`), `LOTWISE_COOKIE_SECURE=1` behind HTTPS. The seed step of `pipelines/build_db.py` needs
-`LOTWISE_SEED_ADMIN_PASSWORD`; the tests read `LOTWISE_TEST_PASSWORD`.
+`LOTWISE_SEED_ADMIN_PASSWORD`.
 
 ## Rebuild the data and models (on a Mac)
 
@@ -158,6 +160,6 @@ Configuration comes from environment variables only (never commit them): `LOTWIS
 | Simple picker (standalone model) | `../models/.venv/bin/python ../models/train_simple_picker.py --activate-if-better` |
 | Fee calibration (fast, vectorized + parallel) | `../models/.venv/bin/python ../models/fast_calibrate.py` |
 | Structure calibration + backtests | `.venv/bin/python -c "from lotwise import db, calibrate_v2 as K; db.pool.open(); K.backfill_structure(); K.calibrate_structures(); K.backtest_structures()"` |
-| Tests | `.venv/bin/python ../tests/conversation_suite.py` and `../tests/simulated_sellers.py` |
+| Smoke test (form flow, Manhattan + Brooklyn + Queens) | `.venv/bin/python ../tests/form_smoke.py` |
 
-Not in this version: valuation history, price forecast, referrals.
+Not in this version: AI chat and voice, income valuation, review queues, press deals, valuation history, price forecast, referrals.

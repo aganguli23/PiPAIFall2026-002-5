@@ -6,10 +6,10 @@
                   comps base itself is normalized by the multiples.
 2. backfill       For every structure comp (real and synthetic): the engine's fee $/BSF at its lot as of deal_date
                   -> engine_base_ppbsf, implied_multiple = comp_metric_per_bsf / engine_base_ppbsf.
-3. structure_nta  Real comps only (synthetic are for training and tests). Per Manhattan NTA and structure: fit-weighted
+3. structure_nta  Real comps only (synthetic are for training and tests). Per Manhattan and Brooklyn NTA and structure: fit-weighted
                   log-mean of implied multiples, a pull from adjacent NTAs (half weight) and the broker prior counted as
                   prior_n comps (settings.structure_rules: air rights 3 around 0.50, ground lease 12 around 0.04, tuned by
-                  backtest). The Manhattan-wide level goes to structure_factors.
+                  backtest). The Manhattan + Brooklyn level goes to structure_factors.
 4. backtest       Leave-one-out on real comps with the live comp-anchored rule (engines.devsite.structure_per_unit).
 Every run writes a calibration_batches row with before/after so it can be reviewed and rolled back."""
 import math
@@ -169,7 +169,7 @@ def structure_multiples_from(rows: list[dict], structure: str, prior_n: float | 
     allpts = [p for v in by.values() for p in v]
     tw = sum(w for _, w in allpts)
     level = math.exp((sum(l * w for l, w in allpts) + prior * prior_n) / (tw + prior_n)) if tw else math.exp(prior)
-    codes = {r["nta_code"] for r in db.all("SELECT nta_code FROM nta_2020 WHERE nta_code LIKE 'MN%%'")}
+    codes = {r["nta_code"] for r in db.all("SELECT nta_code FROM nta_2020 WHERE nta_code LIKE 'MN%%' OR nta_code LIKE 'BK%%'")}
     res = {}
     for c in codes:
         nb = [p for n in adj.get(c, []) for p in by.get(n, [])]
@@ -196,12 +196,12 @@ def calibrate_structures(who: str = "calibrate_v2", log=print, exclude_ids=()) -
         db.run("""INSERT INTO structure_factors (structure, factor, updated_by, notes, is_placeholder, updated_at)
                   VALUES (%s,%s,%s,%s,false,now()) ON CONFLICT (structure) DO UPDATE SET factor = EXCLUDED.factor,
                   updated_by = EXCLUDED.updated_by, notes = EXCLUDED.notes, is_placeholder = false, updated_at = now() RETURNING structure""",
-               (s, round(level, 5), who, f"Manhattan-wide level from {len(rows)} real comps + prior"))
+               (s, round(level, 5), who, f"Manhattan + Brooklyn level from {len(rows)} real comps + prior"))
         ws = sorted(float(r["implied_multiple"]) for r in rows)
-        summary[s] = {"real_comps": len(rows), "manhattan_level": round(level, 4),
+        summary[s] = {"real_comps": len(rows), "level": round(level, 4), "by_borough": {b: sum(1 for r in rows if str(r["bbl"])[:1] == k) for k, b in (("1", "Manhattan"), ("3", "Brooklyn"))},
                       "median_implied": round(statistics.median(ws), 4) if ws else None,
                       "ntas_with_own_comps": sum(1 for v in res.values() if v["n"])}
-        log(f"  {s}: {len(rows)} real comps, Manhattan level {level:.4f} (prior {params.PRIORS[s]}), median implied {summary[s]['median_implied']}")
+        log(f"  {s}: {len(rows)} real comps, MN+BK level {level:.4f} (prior {params.PRIORS[s]}), median implied {summary[s]['median_implied']}")
     b = db.run("INSERT INTO calibration_batches (created_by, kind, summary, before, after) VALUES (%s,'structure_nta',%s,%s,%s) RETURNING id",
                (who, db.J(summary), db.J(before), db.J(after)))
     db.run("UPDATE nta_structure_multiples SET run_id = %s RETURNING nta_code", (b["id"],))
@@ -211,7 +211,7 @@ def calibrate_structures(who: str = "calibrate_v2", log=print, exclude_ids=()) -
 # ---------------------------------------------------------------- backtest (leave one out, real comps)
 def backtest_structures(log=print) -> dict:
     """Value each real comp as of its deal date without itself: multiple from the other comps + sway from the others
-    nearby. Compare predicted metric ($/rights SF or rent/BSF) with actual. Baselines: prior only, Manhattan level only."""
+    nearby. Compare predicted metric ($/rights SF or rent/BSF) with actual. Baselines: prior only, MN+BK level only."""
     out = {}
     for s in ("air_rights", "ground_lease"):
         rows = db.all("""SELECT * FROM structure_comps WHERE structure = %s AND NOT is_synthetic AND verified AND fit_weight > 0
@@ -232,10 +232,11 @@ def backtest_structures(log=print) -> dict:
             per.append({"id": r["id"], "address": r["address"], "nta_code": r["nta_code"], "deal_date": str(r["deal_date"]),
                         "actual": round(actual, 2), "predicted": round(pred, 2), "log_error": round(err, 3), "fit_weight": float(r["fit_weight"])})
         med = lambda xs: round(statistics.median(xs), 3) if xs else None  # noqa: E731
-        out[s] = {"n": len(rows), "median_abs_log_error": med(errs), "suggested_band_log": round(1.4826 * statistics.median(errs), 3) if errs else None, "prior_only": med(e_prior), "manhattan_level_only": med(e_level),
+        out[s] = {"n": len(rows), "median_abs_log_error": med(errs), "suggested_band_log": round(1.4826 * statistics.median(errs), 3) if errs else None, "prior_only": med(e_prior), "level_only": med(e_level),
+                  "by_borough": {b: {"n": len(v), "median_abs_log_error": med(v)} for b, v in (("Manhattan", [e for e, x in zip(errs, rows) if str(x["bbl"])[:1] == "1"]), ("Brooklyn", [e for e, x in zip(errs, rows) if str(x["bbl"])[:1] == "3"]))},
                   "within_25pct": round(sum(1 for e in errs if e < math.log(1.25)) / len(errs), 2) if errs else None, "rows": per}
         log(f"  backtest {s}: n={len(rows)} median |log err| model {out[s]['median_abs_log_error']} vs prior {out[s]['prior_only']}"
-            f" vs Manhattan level {out[s]['manhattan_level_only']}, within 25%: {out[s]['within_25pct']}")
+            f" vs MN+BK level {out[s]['level_only']}, within 25%: {out[s]['within_25pct']}")
     db.run("INSERT INTO calibration_batches (created_by, kind, summary) VALUES ('calibrate_v2','backtest',%s) RETURNING id",
            (db.J({k: {kk: vv for kk, vv in v.items()} for k, v in out.items()}),))
     return out
