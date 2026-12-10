@@ -106,7 +106,7 @@ rows1 = [("", "App V1", "App V2"),
          ("Lots it values", "Only lots with a past development sale", "Any NYC lot, by address or BBL"),
          ("Comp picker", "k-means segments + linear regression, 13 traits", "Appraiser's score + CatBoost correction, 58 traits"),
          ("Multiples", "Linear regression, hard caps", "BYM2 spatial model, no caps"),
-         ("Real deals", f"{V1_DEALS}", f"{deals} (all of ACRIS Batch 3 read)"),
+         ("Real deals", f"{V1_DEALS}", f"{deals} (893 new ACRIS documents read)"),
          ("Typical miss on land $/BSF", f"{V1['median_abs_pct_err']:.1f}%", f"{V2['median_abs_pct_err']:.1f}% (random comps {M['median_abs_pct_err']:.1f}%)"),
          ("Typical dollar miss", k(V1["median_dollar_miss"]), k(V2["median_dollar_miss"])),
          ("Seller features", "Value a lot, asking-price verdict", "The five on the left")]
@@ -144,7 +144,7 @@ text(L, TOP + 0.42, 6.1, 3.6, [
     B("Different model family. ", "v1 grouped lots with k-means, then a linear regression on 13 comp traits picked the 5 comps. "
       "v2 starts from an appraiser's similarity score and a CatBoost ranker corrects it using 58 traits: the lot's full profile, "
       "permit timing, foot traffic and transit."),
-    B("More data. ", f"We read all 893 new ACRIS Batch 3 documents (Brooklyn, 2015 on). Real deals behind the multiples: "
+    B("More data. ", f"We read all 893 new ACRIS documents (Brooklyn, 2015 on). Real deals behind the multiples: "
       f"{V1_DEALS} in v1, {deals} in v2 ({bk} in Brooklyn). With them the ground lease model now beats the plain 4% default "
       "in leave-one-out tests (0.62 vs 0.64 log error), which it did not before."),
     B("Better multiples. ", "v1 fit air rights and ground lease multiples with a capped linear regression. v2 uses a BYM2 "
