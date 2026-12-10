@@ -207,53 +207,75 @@ text(11.9, 6.72, 0.9, 0.25, "2", size=10, color=MUTED, align=PP_ALIGN.RIGHT)
 text(0.45, 6.5, 12.4, 0.2, "Typical miss: median gap between the estimate and the sale price. Dollar miss: that gap times the "
      "site's buildable SF. Random comps: 5 eligible comps drawn at random, 20 draws per sale.", size=8.5, color=MUTED)
 
-# ================================================================ slide 3: the Xs and Ys of every sub-model, App V1 vs App V2
+# ================================================================ slide 3: Xs and Ys of the comp picker (steps 1 and 2), the rest below
 s = prs.slides.add_slide(prs.slide_layouts[6])
-text(0.45, 0.3, 12.4, 0.6, "The Xs and Ys, step by step", size=26, color=NAVY, bold=True)
-text(0.45, 0.88, 12.4, 0.35, "X = what a model looks at. Y = what it learns to predict. Steps run top to bottom and end in three numbers: "
-     "the land sale price, the air rights price and the year-1 ground rent.", size=12, color=MUTED)
-cw3, top3 = [2.0, 1.15, 4.65, 4.6], 1.42
-rows3 = [("Step", "", "App V1", "App V2"),
-         ("1. Group similar lots", "X", "28 lot traits: zoning and FAR, density, lot size, neighborhood income and rents, transit", "Dropped (no grouping)"),
-         ("", "Y", "None (k-means, 16 segments). Comps must share the lot's segment", ""),
-         ("2. Score each candidate comp", "X", "13 pair traits: distance, years before, size ratio, FAR gap, frontage ratio, same neighborhood "
-          "and zoning, price level ratio, subway gap, foot traffic ratio, permit lag, was vacant, lots in sale",
-          "Hand-set score on 8 pair traits, plus CatBoost on 58: the 13 pair traits and 60 summary numbers "
-          "from each lot's 360 public facts (zoning, census, transit, amenities, flood, crime)"),
-         ("", "Y", "The lot's own sale price per buildable SF (linear regression)", "How good each candidate was: how close its $/BSF came to the lot's "
-          "actual sale (CatBoost ranking)"),
-         ("3. Land value", "", "Weighted average $/BSF of the 5 best comps x buildable SF. No model, no multiple", "Same"),
-         ("4. Air rights and ground lease multiples", "X", "Lot traits: buildable SF, max FAR, subway distance, zoning family, MIH",
-          "Same lot traits, plus the neighborhood and its neighbors (BYM2 spatial model)"),
-         ("", "Y", f"Each real deal's multiple: price per SF / land $/BSF, or year-1 rent / land value. {V1_DEALS} deals. "
-          "Capped at 20-75% and 2-10%", f"Same Y, {deals} deals. Starts at 50% and 4%, no caps"),
-         ("5. Nearby real deals (up to 3)", "X", "Fixed weights: distance, recency, size, same neighborhood, deal quality",
-          "8 traits: distance, recency, size, FAR gap, same neighborhood and zoning, subway gap, deal quality"),
-         ("", "Y", "None (hand-set)", "How close each deal's multiple came to the right one (learned weights)")]
-hts = [0.36, 0.5, 0.36, 0.62, 0.5, 0.42, 0.42, 0.5, 0.44, 0.36]
-y = top3
-for i, row in enumerate(rows3):
-    x = top3 * 0 + 0.45
-    for j, cell in enumerate(row):
-        head = i == 0
-        sh = box(x, y, cw3[j], hts[i], fill=NAVY if head else (PANEL if row[1] == "Y" else WHITE), line=LINE)
-        tf = sh.text_frame
-        tf.word_wrap = True
-        tf.margin_left, tf.margin_right, tf.vertical_anchor = Emu(int(0.08 * IN)), Emu(int(0.05 * IN)), MSO_ANCHOR.MIDDLE
-        r = tf.paragraphs[0].add_run()
-        r.text = cell
-        r.font.name, r.font.size = "Arial", Pt(10 if head else 8.5)
-        r.font.bold = head or j in (0, 1)
-        r.font.color.rgb = WHITE if head else (BLUE if j == 1 else (NAVY if j == 3 else INK))
-        x += cw3[j]
-    y += hts[i]
-text(0.45, y + 0.12, 12.4, 0.5, [
-    [("Kinds of X: ", {"bold": True, "color": NAVY}), ("location (distance, neighborhood, borough) | time (years before, permit lag) | "
-      "size and density (buildable SF, FAR, frontage) | zoning (family, special districts, MIH) | market (neighborhood price "
-      "level, income, rents) | access (subway, foot traffic) | the lot's own history (vacant, lots in the sale, deal quality).", {})],
-], size=9.5)
-text(0.45, 6.72, 6, 0.25, "Lotwise", size=10, color=MUTED)
-text(11.9, 6.72, 0.9, 0.25, "3", size=10, color=MUTED, align=PP_ALIGN.RIGHT)
+text(0.45, 0.28, 12.4, 0.6, "The Xs and Ys of the comp picker, App V1 vs App V2", size=24, color=NAVY, bold=True)
+text(0.45, 0.8, 12.4, 0.35, "Picking the right 5 comparable sales is what sets the land value, so this is where the two apps differ most. "
+     "X = what a model looks at, grouped by kind. Y = what it learns to predict.", size=11.5, color=MUTED)
+cw = [1.85, 2.6, 2.6, 2.0, 3.35]
+X0, Y0 = 0.45, 1.3
+def cell(x, y, w, h, t, fill, color=INK, bold=False, size=8.5, align=PP_ALIGN.LEFT):
+    sh = box(x, y, w, h, fill=fill, line=LINE)
+    tf = sh.text_frame
+    tf.word_wrap = True
+    tf.margin_left, tf.margin_right, tf.vertical_anchor = Emu(int(0.07 * IN)), Emu(int(0.05 * IN)), MSO_ANCHOR.MIDDLE
+    tf.paragraphs[0].alignment = align
+    r = tf.paragraphs[0].add_run()
+    r.text = t
+    r.font.name, r.font.size, r.font.bold, r.font.color.rgb = "Arial", Pt(size), bold, color
+# group header and model header rows
+cell(X0, Y0, cw[0], 0.3, "", NAVY)
+cell(X0 + cw[0], Y0, cw[1] + cw[2], 0.3, "App V1", NAVY, WHITE, True, 11, PP_ALIGN.CENTER)
+cell(X0 + sum(cw[:3]), Y0, cw[3] + cw[4], 0.3, "App V2", NAVY, WHITE, True, 11, PP_ALIGN.CENTER)
+heads = ["Kind of X", "Step 1. K-means groups lots (28 Xs about the lot)", "Step 2. Regression scores each comp (13 Xs, lot vs comp)",
+         "Step 1. Appraiser's score (8 Xs, set by us)", "Step 2. CatBoost corrects the score (58 Xs, lot vs comp)"]
+x = X0
+for j, h in enumerate(heads):
+    cell(x, Y0 + 0.3, cw[j], 0.45, h, RGBColor.from_string("2E4470"), WHITE, True, 8.5, PP_ALIGN.CENTER)
+    x += cw[j]
+grid = [
+    ("Location", "Distance to Midtown and to the nearest job center", "Distance, same neighborhood", "Distance, same neighborhood", "Distance, same neighborhood"),
+    ("Time", "", "Years before the valuation, permit lag", "Years before the valuation", "Years before the valuation, permit lag"),
+    ("Size and shape", "Lot area, frontage", "Buildable SF ratio, frontage ratio", "Buildable SF ratio", "Buildable SF ratio, frontage ratio"),
+    ("Zoning rules", "Residential, commercial, manufacturing and max FAR, zoning family", "FAR gap, same zoning family", "FAR gap, same zoning family",
+     "FAR gap, same zoning family, each lot's FAR and inclusionary housing (MIH)"),
+    ("Neighborhood market", "Median income, rent and home value, population density, assessed land $/SF", "Neighborhood price level ratio", "",
+     "Neighborhood price level ratio"),
+    ("Transit and foot traffic", "Nearest subway, subways within 1 km, transit commuters", "Subway distance gap, foot traffic ratio",
+     "Subway distance gap, foot traffic ratio", "Subway distance gap, foot traffic ratio"),
+    ("What is built around it", "Average floors, high-rise share, built FAR, land use mix", "", "", "(inside the full lot profile)"),
+    ("The sale itself", "", "Comp was vacant, lots in the sale", "", "Comp was vacant, lots in the sale"),
+    ("Full lot profile", "", "", "", "How alike the two lots are on all 360 public facts (zoning, census, transit, amenities, flood, crime, "
+     "land use), as 40 summary gaps plus one overall distance"),
+]
+y = Y0 + 0.75
+for i, row in enumerate(grid):
+    h = 0.5 if i == len(grid) - 1 else 0.34
+    x = X0
+    for j, t in enumerate(row):
+        cell(x, y, cw[j], h, t if (t or j == 0) else "-", WHITE if i % 2 else PANEL, NAVY if j == 0 else (MUTED if not t else INK), j == 0)
+        x += cw[j]
+    y += h
+yrow = ("Y (what it learns)", "None. Groups lots into 16 segments, and comps must share the lot's segment",
+        "The lot's own sale price per buildable SF", "None. Weights set like an appraiser would",
+        "How good each candidate was: how close its $/BSF came to the lot's actual sale price")
+x = X0
+for j, t in enumerate(yrow):
+    cell(x, y, cw[j], 0.5, t, RGBColor.from_string("E3ECFB"), NAVY if j == 0 else INK, True if j == 0 else False, 8.5)
+    x += cw[j]
+y += 0.5
+text(X0, y + 0.06, 12.4, 0.25, "Both apps then take the 5 best-scored comps and weight them by score. App V2 drops the k-means gate, so a good comp "
+     "is never ruled out just for being in another segment.", size=9, color=MUTED)
+# the rest of the model, compact
+yb = 6.1
+box(X0, yb, 12.4, 0.56, fill=PANEL, shape=MSO_SHAPE.ROUNDED_RECTANGLE)
+text(X0 + 0.15, yb + 0.07, 12.1, 0.5, [
+    [("After the comps (same idea in both apps): ", {"bold": True, "color": NAVY}),
+     ("3. Land value = the comps' weighted $/BSF x buildable SF, no model.  4. Air rights and ground lease multiples: X = lot size, "
+      f"FAR, subway, zoning, MIH. Y = each real deal's multiple. App V1 linear regression with caps ({V1_DEALS} deals), App V2 BYM2 "
+      f"spatial model, no caps ({deals} deals).  5. Up to 3 nearby real deals: fixed weights in App V1, learned in App V2.", {})]], size=8.5)
+text(0.45, 6.75, 6, 0.25, "Lotwise", size=10, color=MUTED)
+text(11.9, 6.75, 0.9, 0.25, "3", size=10, color=MUTED, align=PP_ALIGN.RIGHT)
 
 out = HERE / "Lotwise_Model_v2_Summary.pptx"
 prs.save(out)
