@@ -76,6 +76,61 @@ M, V1, V2 = E["models"]["random"], E["models"]["v1"], E["models"]["v2"]
 T = E["tests"]["v2_vs_v1"]
 k = lambda v: f"${v / 1000:,.0f}K"  # noqa: E731
 
+# ================================================================ slide 1: submission overview (links, App V1 vs App V2, features)
+text(0.45, 0.3, 12.4, 0.6, "Lotwise: App V1 vs App V2", size=28, color=NAVY, bold=True)
+text(0.45, 0.92, 12.4, 0.35, "What NYC development site sellers can get for their lot: land sale, ground lease or air rights. "
+     "Team Lotwise: Dev, Ali, Mukund", size=13, color=MUTED)
+L1 = 0.45
+box(L1, 1.45, 5.75, 2.55, fill=PANEL, shape=MSO_SHAPE.ROUNDED_RECTANGLE)
+B1 = lambda h, t: [(h, {"bold": True}), (t, {})]  # noqa: E731
+text(L1 + 0.2, 1.58, 5.4, 2.35, [
+    [("Submission links", {"bold": True, "color": NAVY, "size": 14})],
+    B1("Live app (App V2): ", "https://35.211.113.29/lotwise/"),
+    B1("Same endpoint as App V1: ", "POST /lotwise/api/value, same request and response, now model V2"),
+    B1("Code: ", "github.com/aganguli23/PiPAIFall2026-002-5 (App V2 on main, App V1 on branch app-v1)"),
+    B1("Data and models: ", "github.com/aganguli23/lotwise-data-models"),
+    B1("App V1: ", "its Railway URL went offline when the trial ended Dec 6. It runs unchanged at /lotwise-simple/"),
+], size=10.5, space=5)
+box(L1, 4.15, 5.75, 2.3, fill=PANEL, shape=MSO_SHAPE.ROUNDED_RECTANGLE)
+text(L1 + 0.2, 4.28, 5.4, 2.1, [
+    [("App V2 for sellers, in the order they see it", {"bold": True, "color": NAVY, "size": 14})],
+    B1("1. Value your site: ", "address or BBL, optional asking prices, 10 examples, no sign-in"),
+    B1("2. Your options: ", "land sale, ground lease, air rights side by side, each with an asking-price verdict"),
+    B1("3. Value history: ", "the lot's value every quarter since 2019, asking price on the chart"),
+    B1("4. Get a professional opinion: ", "brokers who just sold 3 similar sites, matched appraisers and environmental firms"),
+    B1("5. Why: ", "the math step by step, comps on a map you can edit, nearby deals, PDF report"),
+], size=10.5, space=4)
+R1, cw1, rh1 = 6.5, [1.55, 2.05, 2.25], 0.5
+rows1 = [("", "App V1", "App V2"),
+         ("Where it runs", "Railway (offline), now /lotwise-simple/", "/lotwise/ on the same server"),
+         ("Lots it values", "Only lots with a past development sale", "Any NYC lot, by address or BBL"),
+         ("Comp picker", "k-means segments + linear regression, 13 traits", "Appraiser's score + CatBoost correction, 58 traits"),
+         ("Multiples", "Linear regression, hard caps", "BYM2 spatial model, no caps"),
+         ("Real deals", f"{V1_DEALS}", f"{deals} (all of ACRIS Batch 3 read)"),
+         ("Typical miss on land $/BSF", f"{V1['median_abs_pct_err']:.1f}%", f"{V2['median_abs_pct_err']:.1f}% (random comps {M['median_abs_pct_err']:.1f}%)"),
+         ("Typical dollar miss", k(V1["median_dollar_miss"]), k(V2["median_dollar_miss"])),
+         ("Seller features", "Value a lot, asking-price verdict", "The five on the left")]
+for i, row in enumerate(rows1):
+    x = R1
+    for j, cell in enumerate(row):
+        head = i == 0
+        sh = box(x, 1.45 + i * rh1, cw1[j], rh1, fill=NAVY if head else (PANEL if i % 2 == 0 else WHITE), line=LINE)
+        tf = sh.text_frame
+        tf.word_wrap = True
+        tf.margin_left, tf.margin_right, tf.vertical_anchor = Emu(int(0.08 * IN)), Emu(int(0.05 * IN)), MSO_ANCHOR.MIDDLE
+        r = tf.paragraphs[0].add_run()
+        r.text = cell
+        r.font.name, r.font.size, r.font.bold = "Arial", Pt(9.5), head or j == 0
+        r.font.color.rgb = WHITE if head else (NAVY if j == 2 else INK)
+        x += cw1[j]
+text(R1, 1.45 + len(rows1) * rh1 + 0.08, 5.85, 0.3, "Accuracy on the same 1,007 held-out sales. Details and tests on the next slide.",
+     size=9, color=MUTED)
+text(0.45, 6.72, 6, 0.25, "Lotwise", size=10, color=MUTED)
+text(11.9, 6.72, 0.9, 0.25, "1", size=10, color=MUTED, align=PP_ALIGN.RIGHT)
+
+# ================================================================ slide 2: the model, v1 vs v2
+s = prs.slides.add_slide(prs.slide_layouts[6])
+
 # ---------------------------------------------------------------- title
 text(0.45, 0.3, 12.4, 0.6, "App V1 vs App V2: a better comp picker and more deals, same test", size=26, color=NAVY, bold=True)
 text(0.45, 0.88, 12.4, 0.4, f"App V1 = final_simple as submitted. App V2 = final, serving the same /api/value endpoint. Both trained on sales "
@@ -148,7 +203,7 @@ text(R + 0.2, y2 + 0.15, W - 0.4, 1.5, [
 ], size=10.5, space=5)
 
 text(0.45, 6.72, 6, 0.25, "Lotwise", size=10, color=MUTED)
-text(11.9, 6.72, 0.9, 0.25, "v2", size=10, color=MUTED, align=PP_ALIGN.RIGHT)
+text(11.9, 6.72, 0.9, 0.25, "2", size=10, color=MUTED, align=PP_ALIGN.RIGHT)
 text(0.45, 6.5, 12.4, 0.2, "Typical miss: median gap between the estimate and the sale price. Dollar miss: that gap times the "
      "site's buildable SF. Random comps: 5 eligible comps drawn at random, 20 draws per sale.", size=8.5, color=MUTED)
 
