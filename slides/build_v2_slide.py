@@ -207,6 +207,54 @@ text(11.9, 6.72, 0.9, 0.25, "2", size=10, color=MUTED, align=PP_ALIGN.RIGHT)
 text(0.45, 6.5, 12.4, 0.2, "Typical miss: median gap between the estimate and the sale price. Dollar miss: that gap times the "
      "site's buildable SF. Random comps: 5 eligible comps drawn at random, 20 draws per sale.", size=8.5, color=MUTED)
 
+# ================================================================ slide 3: the Xs and Ys of every sub-model, App V1 vs App V2
+s = prs.slides.add_slide(prs.slide_layouts[6])
+text(0.45, 0.3, 12.4, 0.6, "The Xs and Ys, step by step", size=26, color=NAVY, bold=True)
+text(0.45, 0.88, 12.4, 0.35, "X = what a model looks at. Y = what it learns to predict. Steps run top to bottom and end in three numbers: "
+     "the land sale price, the air rights price and the year-1 ground rent.", size=12, color=MUTED)
+cw3, top3 = [2.0, 1.15, 4.65, 4.6], 1.42
+rows3 = [("Step", "", "App V1", "App V2"),
+         ("1. Group similar lots", "X", "28 lot traits: zoning and FAR, density, lot size, neighborhood income and rents, transit", "Dropped (no grouping)"),
+         ("", "Y", "None (k-means, 16 segments). Comps must share the lot's segment", ""),
+         ("2. Score each candidate comp", "X", "13 pair traits: distance, years before, size ratio, FAR gap, frontage ratio, same neighborhood "
+          "and zoning, price level ratio, subway gap, foot traffic ratio, permit lag, was vacant, lots in sale",
+          "Hand-set score on 8 pair traits, plus CatBoost on 58: the 13 pair traits and 60 summary numbers "
+          "from each lot's 360 public facts (zoning, census, transit, amenities, flood, crime)"),
+         ("", "Y", "The lot's own sale price per buildable SF (linear regression)", "How good each candidate was: how close its $/BSF came to the lot's "
+          "actual sale (CatBoost ranking)"),
+         ("3. Land value", "", "Weighted average $/BSF of the 5 best comps x buildable SF. No model, no multiple", "Same"),
+         ("4. Air rights and ground lease multiples", "X", "Lot traits: buildable SF, max FAR, subway distance, zoning family, MIH",
+          "Same lot traits, plus the neighborhood and its neighbors (BYM2 spatial model)"),
+         ("", "Y", f"Each real deal's multiple: price per SF / land $/BSF, or year-1 rent / land value. {V1_DEALS} deals. "
+          "Capped at 20-75% and 2-10%", f"Same Y, {deals} deals. Starts at 50% and 4%, no caps"),
+         ("5. Nearby real deals (up to 3)", "X", "Fixed weights: distance, recency, size, same neighborhood, deal quality",
+          "8 traits: distance, recency, size, FAR gap, same neighborhood and zoning, subway gap, deal quality"),
+         ("", "Y", "None (hand-set)", "How close each deal's multiple came to the right one (learned weights)")]
+hts = [0.36, 0.5, 0.36, 0.62, 0.5, 0.42, 0.42, 0.5, 0.44, 0.36]
+y = top3
+for i, row in enumerate(rows3):
+    x = top3 * 0 + 0.45
+    for j, cell in enumerate(row):
+        head = i == 0
+        sh = box(x, y, cw3[j], hts[i], fill=NAVY if head else (PANEL if row[1] == "Y" else WHITE), line=LINE)
+        tf = sh.text_frame
+        tf.word_wrap = True
+        tf.margin_left, tf.margin_right, tf.vertical_anchor = Emu(int(0.08 * IN)), Emu(int(0.05 * IN)), MSO_ANCHOR.MIDDLE
+        r = tf.paragraphs[0].add_run()
+        r.text = cell
+        r.font.name, r.font.size = "Arial", Pt(10 if head else 8.5)
+        r.font.bold = head or j in (0, 1)
+        r.font.color.rgb = WHITE if head else (BLUE if j == 1 else (NAVY if j == 3 else INK))
+        x += cw3[j]
+    y += hts[i]
+text(0.45, y + 0.12, 12.4, 0.5, [
+    [("Kinds of X: ", {"bold": True, "color": NAVY}), ("location (distance, neighborhood, borough) | time (years before, permit lag) | "
+      "size and density (buildable SF, FAR, frontage) | zoning (family, special districts, MIH) | market (neighborhood price "
+      "level, income, rents) | access (subway, foot traffic) | the lot's own history (vacant, lots in the sale, deal quality).", {})],
+], size=9.5)
+text(0.45, 6.72, 6, 0.25, "Lotwise", size=10, color=MUTED)
+text(11.9, 6.72, 0.9, 0.25, "3", size=10, color=MUTED, align=PP_ALIGN.RIGHT)
+
 out = HERE / "Lotwise_Model_v2_Summary.pptx"
 prs.save(out)
 subprocess.run(["/Applications/LibreOffice.app/Contents/MacOS/soffice", "--headless", "--convert-to", "pdf", "--outdir", str(HERE), str(out)],
