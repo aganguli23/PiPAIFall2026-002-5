@@ -192,7 +192,8 @@ text(L + 0.2, y2 + 0.15, 5.7, 1.5, [
       f"{k(T['dollar_saved_per_valuation_median'])} closer than v1's at the median, so a seller is less likely to list too low "
       "or chase a price that sits. Time: under 5 seconds for all three options with comps, against the days a broker opinion "
       "of value usually takes. In practice, sellers start from a price much closer to what the market will pay, so they "
-      "leave less money on the table, sit unsold less often, and walk into broker talks knowing their number.", {})],
+      "leave less money on the table, sit unsold less often, and walk into broker talks with a better ability to judge "
+      "valuation quality and choose the right professional.", {})],
 ], size=10, space=4)
 box(R, y2, W, 1.62, fill=PANEL, shape=MSO_SHAPE.ROUNDED_RECTANGLE)
 d2 = E["drift_v2"]
