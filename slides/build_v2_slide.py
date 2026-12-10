@@ -1,0 +1,159 @@
+"""One-slide model summary for the model v2 assignment: v1 (final_simple as submitted) vs v2 (final), same held-out sales,
+same random-comps baseline. Reads final/models/eval_v2/slide_eval.json and the structure comps file for the deal counts.
+
+  custom_tools/ppt-workspace/.venv/bin/python lotwise/slides/build_v2_slide.py
+  -> lotwise/slides/Lotwise_Model_v2_Summary.pptx and .pdf (LibreOffice render)"""
+import json
+import subprocess
+from pathlib import Path
+
+from pptx import Presentation
+from pptx.dml.color import RGBColor
+from pptx.enum.shapes import MSO_SHAPE
+from pptx.enum.text import PP_ALIGN, MSO_ANCHOR
+from pptx.util import Emu, Pt
+
+HERE = Path(__file__).parent
+LW = HERE.parent
+E = json.load(open(LW / "final" / "models" / "eval_v2" / "slide_eval.json"))
+S = json.load(open(LW / "data-structure-comps" / "lotwise_structure_comps_mn_bk_v5.json"))
+V1_DEALS = 202                                     # real structure deals in final_simple at submission (161 Manhattan, 41 Brooklyn)
+deals = len(S["comps"])
+bk = sum(1 for c in S["comps"] if c.get("borough_name") == "Brooklyn")
+
+NAVY, INK, BLUE, MUTED, LINE, PANEL, WHITE = (RGBColor.from_string(x) for x in
+                                              ("1F2A44", "222222", "2B6CE6", "5B6478", "C9D1E0", "F3F5F9", "FFFFFF"))
+GREEN = RGBColor.from_string("1E8449")
+prs = Presentation()
+prs.slide_width, prs.slide_height = Emu(12192000), Emu(6858000)
+s = prs.slides.add_slide(prs.slide_layouts[6])
+IN = 914400
+
+
+def box(x, y, w, h, fill=None, line=None, shape=MSO_SHAPE.RECTANGLE):
+    sh = s.shapes.add_shape(shape, Emu(int(x * IN)), Emu(int(y * IN)), Emu(int(w * IN)), Emu(int(h * IN)))
+    sh.shadow.inherit = False
+    if fill is None:
+        sh.fill.background()
+    else:
+        sh.fill.solid()
+        sh.fill.fore_color.rgb = fill
+    if line is None:
+        sh.line.fill.background()
+    else:
+        sh.line.color.rgb = line
+        sh.line.width = Pt(0.75)
+    if shape == MSO_SHAPE.ROUNDED_RECTANGLE:
+        sh.adjustments[0] = 0.06
+    return sh
+
+
+def text(x, y, w, h, runs, size=12, color=INK, bold=False, align=PP_ALIGN.LEFT, anchor=MSO_ANCHOR.TOP, space=4):
+    """runs: a string, or a list of paragraphs, each a list of (text, {bold, color, size}) pieces."""
+    tb = s.shapes.add_textbox(Emu(int(x * IN)), Emu(int(y * IN)), Emu(int(w * IN)), Emu(int(h * IN)))
+    tf = tb.text_frame
+    tf.word_wrap = True
+    tf.margin_left = tf.margin_right = Emu(0)
+    tf.margin_top = tf.margin_bottom = Emu(0)
+    tf.vertical_anchor = anchor
+    paras = [[(runs, {})]] if isinstance(runs, str) else runs
+    for i, para in enumerate(paras):
+        p = tf.paragraphs[0] if i == 0 else tf.add_paragraph()
+        p.alignment = align
+        p.space_after = Pt(space)
+        for t, o in para:
+            r = p.add_run()
+            r.text = t
+            f = r.font
+            f.name = "Arial"
+            f.size = Pt(o.get("size", size))
+            f.bold = o.get("bold", bold)
+            f.color.rgb = o.get("color", color)
+    return tb
+
+
+M, V1, V2 = E["models"]["random"], E["models"]["v1"], E["models"]["v2"]
+T = E["tests"]["v2_vs_v1"]
+k = lambda v: f"${v / 1000:,.0f}K"  # noqa: E731
+
+# ---------------------------------------------------------------- title
+text(0.45, 0.3, 12.4, 0.6, "App V1 vs App V2: a better comp picker and more deals, same test", size=26, color=NAVY, bold=True)
+text(0.45, 0.88, 12.4, 0.4, f"App V1 = final_simple as submitted. App V2 = final, serving the same /api/value endpoint. Both trained on sales "
+     f"before Dec 13 2024 and tested on the {E['n']:,} development site sales after it that both can value.", size=12, color=MUTED)
+
+# ---------------------------------------------------------------- left: what changed
+L, TOP = 0.45, 1.5
+text(L, TOP, 6.1, 0.35, "What changed", size=15, color=NAVY, bold=True)
+B = lambda h, t: [(h, {"bold": True}), (t, {})]  # noqa: E731
+text(L, TOP + 0.42, 6.1, 3.6, [
+    B("Different model family. ", "v1 grouped lots with k-means, then a linear regression on 13 comp traits picked the 5 comps. "
+      "v2 starts from an appraiser's similarity score and a CatBoost ranker corrects it using 58 traits: the lot's full profile, "
+      "permit timing, foot traffic and transit."),
+    B("More data. ", f"We read all 893 new ACRIS Batch 3 documents (Brooklyn, 2015 on). Real deals behind the multiples: "
+      f"{V1_DEALS} in v1, {deals} in v2 ({bk} in Brooklyn). With them the ground lease model now beats the plain 4% default "
+      "in leave-one-out tests (0.62 vs 0.64 log error), which it did not before."),
+    B("Better multiples. ", "v1 fit air rights and ground lease multiples with a capped linear regression. v2 uses a BYM2 "
+      "spatial model that borrows strength from neighboring areas, with no hard caps."),
+    B("More of the city. ", "v1 could only value lots that had a past development sale. v2 values any lot and replays its value "
+      "every quarter since 2019."),
+], size=11, space=7)
+
+# ---------------------------------------------------------------- right: the scorecard
+R, W = 6.95, 5.85
+rows = [("", "Random", "App V1", "App V2"),
+        ("Typical miss on land $/BSF", f"{M['median_abs_pct_err']:.1f}%", f"{V1['median_abs_pct_err']:.1f}%", f"{V2['median_abs_pct_err']:.1f}%"),
+        ("Within 25% of the sale price", f"{M['within_25pct']:.0f}%", f"{V1['within_25pct']:.0f}%", f"{V2['within_25pct']:.0f}%"),
+        ("R² of log $/BSF", f"{M['r2_log']:.2f}", f"{V1['r2_log']:.2f}", f"{V2['r2_log']:.2f}"),
+        ("Typical dollar miss per site", k(M["median_dollar_miss"]), k(V1["median_dollar_miss"]), k(V2["median_dollar_miss"]))]
+cw = [2.6, 1.25, 1.0, 1.0]
+rh = 0.42
+for i, row in enumerate(rows):
+    x = R
+    for j, cell in enumerate(row):
+        head = i == 0
+        sh = box(x, TOP + i * rh, cw[j], rh, fill=NAVY if head else (PANEL if i % 2 == 0 else WHITE), line=LINE)
+        tf = sh.text_frame
+        tf.margin_left, tf.margin_right, tf.vertical_anchor = Emu(int(0.1 * IN)), Emu(int(0.05 * IN)), MSO_ANCHOR.MIDDLE
+        r = tf.paragraphs[0].add_run()
+        r.text = cell if j or not head else f"{E['n']:,} test sales"
+        r.font.name, r.font.size, r.font.bold = "Arial", Pt(11), head or j == 3
+        r.font.color.rgb = WHITE if head else (NAVY if j == 3 else INK)
+        x += cw[j]
+
+y = TOP + len(rows) * rh + 0.22
+box(R, y, W, 0.95, fill=PANEL, shape=MSO_SHAPE.ROUNDED_RECTANGLE)
+text(R + 0.2, y + 0.1, 2.1, 0.75, "p < 0.0001", size=24, color=BLUE, bold=True, anchor=MSO_ANCHOR.MIDDLE)
+text(R + 2.25, y + 0.14, W - 2.4, 0.75,
+     f"chance v2 beats v1 by luck (paired test, p = {T['wilcoxon_p']:.6f}). v2 is closer to the sale price on "
+     f"{T['share_closer_pct']:.0f}% of sales. Both beat random comps.", size=10.5, color=INK, anchor=MSO_ANCHOR.MIDDLE)
+
+# ---------------------------------------------------------------- bottom: user terms and retraining
+y2 = 4.92
+box(L, y2, 6.1, 1.5, fill=PANEL, shape=MSO_SHAPE.ROUNDED_RECTANGLE)
+text(L + 0.2, y2 + 0.15, 5.7, 1.5, [
+    [("What it means for a seller", {"bold": True, "color": NAVY, "size": 14})],
+    [(f"On the median test site (sale price ${E['median_sale_price'] / 1e6:.2f}M), v2's typical miss is {k(V2['median_dollar_miss'])}, "
+      f"down from {k(V1['median_dollar_miss'])} with v1 and {k(M['median_dollar_miss'])} with random comps. Each valuation is "
+      f"{k(T['dollar_saved_per_valuation_median'])} closer than v1's at the median, so a seller is less likely to list too low "
+      "or chase a price that sits. Time: under 5 seconds for all three options with comps, against the days a broker opinion "
+      "of value usually takes (our estimate).", {})],
+], size=10.5, space=5)
+box(R, y2, W, 1.5, fill=PANEL, shape=MSO_SHAPE.ROUNDED_RECTANGLE)
+d2 = E["drift_v2"]
+text(R + 0.2, y2 + 0.15, W - 0.4, 1.5, [
+    [("How often to retrain", {"bold": True, "color": NAVY, "size": 14})],
+    [(f"v2's error did not grow over the 21 months after training ({d2['pct_points_per_year']:+.1f} points a year, p = "
+      f"{d2['p']:.2f}). So: load new city sales monthly (comps refresh on their own), check drift every quarter, retrain the "
+      "picker once a year or when the typical miss rises 3 points, and refit the multiples after each new batch of deals.", {})],
+], size=10.5, space=5)
+
+text(0.45, 6.72, 6, 0.25, "Lotwise", size=10, color=MUTED)
+text(11.9, 6.72, 0.9, 0.25, "v2", size=10, color=MUTED, align=PP_ALIGN.RIGHT)
+text(0.45, 6.5, 12.4, 0.2, "Typical miss: median gap between the estimate and the sale price. Dollar miss: that gap times the "
+     "site's buildable SF. Random comps: 5 eligible comps drawn at random, 20 draws per sale.", size=8.5, color=MUTED)
+
+out = HERE / "Lotwise_Model_v2_Summary.pptx"
+prs.save(out)
+subprocess.run(["/Applications/LibreOffice.app/Contents/MacOS/soffice", "--headless", "--convert-to", "pdf", "--outdir", str(HERE), str(out)],
+               check=True, capture_output=True)
+print("wrote", out, "and the PDF")
