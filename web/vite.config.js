@@ -5,6 +5,7 @@ import react from "@vitejs/plugin-react";
 export default defineConfig({
   base: "/lotwise/",
   plugins: [react()],
+  test: { environment: "jsdom", setupFiles: ["./test/setup.js"] },   // npm test (Vitest)
   server: {
     port: 5180,
     proxy: {
