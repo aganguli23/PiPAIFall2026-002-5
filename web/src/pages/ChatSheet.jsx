@@ -187,6 +187,7 @@ export default function ChatSheet({ sid, s, setS, schema, skip, autoVoice, unloc
   // Fresh conversation: type the greeting out. Reopened conversation: show its history at once.
   useLayoutEffect(() => {
     if (s.transcript.some((m) => m.role === "user")) setShown(itemCount.current);
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- only on open: a reopened conversation shows its history at once
   }, []);
 
   // Pacer: reveal items in order; the seller's own messages and notes appear at once, assistant bubbles get typing dots
@@ -200,6 +201,7 @@ export default function ChatSheet({ sid, s, setS, schema, skip, autoVoice, unloc
       return () => clearTimeout(id);
     }
     setShown((k) => k + 1);
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- items is rebuilt every render; its length is what changes
   }, [shown, items.length]);
   useEffect(() => { endRef.current?.scrollIntoView({ behavior: "smooth", block: "end" }); }, [shown, typing, live.user]);
 
@@ -216,11 +218,13 @@ export default function ChatSheet({ sid, s, setS, schema, skip, autoVoice, unloc
   // Gate: once GATE bubbles from each side have been seen, unlock the form and bring it up.
   const counts = { user: msgs.filter((m) => m.type === "msg" && m.role === "user").length,
                    ai: msgs.filter((m) => m.type === "msg" && m.role === "assistant").length };
+  const latest = useRef({});
+  latest.current = { onUnlock, close };
   useEffect(() => {
     if (unlockSent.current || pacing || busy) return;
     if (counts.user >= GATE && counts.ai >= GATE) {
       unlockSent.current = true;
-      const id = setTimeout(() => { onUnlock(); close(); }, 1200);
+      const id = setTimeout(() => { latest.current.onUnlock(); latest.current.close(); }, 1200);
       return () => clearTimeout(id);
     }
   }, [counts.user, counts.ai, pacing, busy]);

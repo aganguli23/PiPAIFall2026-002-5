@@ -21,9 +21,13 @@ export default function VoicePanel({ sid, compact, autoStart, onLive, onUser, on
   const [msg, setMsg] = useState("");
   const r = useRef({});
 
+  const onLiveRef = useRef(onLive);
+  onLiveRef.current = onLive;
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- stop() only reads refs, so the first one is fine for the unmount cleanup
   useEffect(() => { api.get("/voice/status").then(setStatus).catch(() => setStatus({ enabled: false })); return () => stop(); }, []);
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- auto-start once, when the voice status arrives (r.current.tried guards repeats)
   useEffect(() => { if (autoStart && status?.enabled && state === "idle" && !r.current.tried) { r.current.tried = true; start(); } }, [status]);
-  useEffect(() => { onLive?.(state === "live"); }, [state]);
+  useEffect(() => { onLiveRef.current?.(state === "live"); }, [state]);   // the latest onLive, not the one from the first render
 
   const send = (o) => { const s = r.current.socket; if (s && s.readyState === WebSocket.OPEN) s.send(o); };
 

@@ -35,6 +35,7 @@ export default function Intake() {
       setUnlocked(u);
       setChat(!u);
     });
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- load once per session; ai and ?form= are read at that moment
   }, [sid]);
   const unlock = () => { rememberUnlock(sid); setUnlocked(true); };
 

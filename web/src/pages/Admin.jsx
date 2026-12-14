@@ -55,6 +55,7 @@ function Queue({ queue }) {
   const [data, setData] = useState({ total: 0, rows: [] });
   const [offset, setOffset] = useState(0);
   const load = () => api.get(`/admin/queues/${queue}?status=${status}&limit=25&offset=${offset}`).then(setData);
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- load reads exactly these three
   useEffect(() => { load(); }, [queue, status, offset]);
   const mark = async (doc, st) => {
     const extra = st === "yes" ? { price: prompt("Price (if known)") || null, sf: prompt(queue === "air_rights" ? "SF transferred (if known)" : "Lease SF / BSF (if known)") || null, notes: prompt("Notes") || null } : {};
@@ -289,6 +290,7 @@ function Partners() {
     api.get(`/admin/partners?limit=50&offset=${offset}${type ? "&partner_type=" + type : ""}${q ? "&q=" + encodeURIComponent(q) : ""}`).then(setData);
     api.get("/admin/handoffs").then(setHand);
   };
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- the search box (q) runs only when Search is pressed
   useEffect(() => { load(); }, [type, offset]);
   const types = ["listing_broker", "appraiser", "valuation_firm", "attorney", "surveyor", "photographer", "expediter", "zoning_consultant"];
   return (
