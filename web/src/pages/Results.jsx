@@ -7,6 +7,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import L from "leaflet";
 import { api, label, money, num } from "../api.js";
+import { dropImpact } from "../valuemath.js";
 import History from "./History.jsx";
 import Professionals from "./Professionals.jsx";
 
@@ -80,6 +81,13 @@ function Zero({ v, s, sibs }) {
       ))}.</p>}
     </div>
   );
+}
+
+function Pull({ x }) {
+  if (x == null) return <span className="muted">–</span>;
+  const p = Math.round(x * 100);
+  if (!p) return <span className="muted">under 1%</span>;
+  return <span className={p > 0 ? "up" : "down"}>{p > 0 ? "+" : ""}{p}%</span>;
 }
 
 function AskCheck({ value, unit, stored }) {
@@ -197,6 +205,8 @@ export default function Results() {
   const [err, setErr] = useState("");
   const [busy, setBusy] = useState(false);
   const [cands, setCands] = useState(null);
+  const [within, setWithin] = useState(0);    // "Add a comp" filters: km (0 = any) and the first year to show
+  const [since, setSince] = useState("");
 
   useEffect(() => {
     setV(null);
@@ -232,6 +242,8 @@ export default function Results() {
   const isDev = v.engine === "devsite";
   const asking = v.inputs?.asking || {};
   const hasOptions = isDev && v.siblings?.length > 1;
+  const impact = dropImpact(v.comps || NONE);
+  const shownCands = (cands || NONE).filter((c) => (!within || c.distance_km <= within) && (!since || String(c.sale_date).slice(0, 4) >= since));
 
   // the tabs this valuation has, in the order the long page used to show them
   const tabs = [
@@ -323,7 +335,8 @@ export default function Results() {
             <CompMap subject={s} comps={v.comps || NONE} deals={v.structure !== "fee" ? deals : NONE} active={tab === "comps"} />
             <div className="table-wrap">
               <table>
-                <thead><tr><th>Use</th><th>Sold</th><th>Lot</th><th>What was there</th><th>Permit</th><th>Frontage</th><th>Buildable SF</th><th>Price</th><th>$/BSF</th><th>Weight</th><th>Distance</th></tr></thead>
+                <thead><tr><th>Use</th><th>Sold</th><th>Lot</th><th>What was there</th><th>Permit</th><th>Frontage</th><th>Buildable SF</th><th>Price</th><th>$/BSF</th><th>Weight</th>
+                  <th title="How much the land value would move if you dropped only this comp, before another sale takes its place">If dropped</th><th>Distance</th></tr></thead>
                 <tbody>
                   {(v.comps || []).map((c) => (
                     <tr key={c.sale_id} className={c.included ? "" : "excluded"}>
@@ -332,7 +345,8 @@ export default function Results() {
                       <td className="small">{cls(c.bldgclass_at_sale)}</td>
                       <td className="small">{(c.permit_types || "").replace("DM", "Demolition").replace("NB", "New building").replace(",", ", ")}<div className="muted small">{c.first_permit_date}</div></td>
                       <td>{num(c.lotfront)} ft</td><td>{num(c.bsf)}</td><td>{money(c.sale_price)}</td><td><b>{money(c.price_per_bsf)}</b></td>
-                      <td>{c.weight != null ? Math.round(c.weight * 100) + "%" : "–"}</td><td>{num(c.distance_km, 2)} km</td>
+                      <td>{c.weight != null ? Math.round(c.weight * 100) + "%" : "–"}</td>
+                      <td><Pull x={impact[c.sale_id]} /></td><td>{num(c.distance_km, 2)} km</td>
                     </tr>
                   ))}
                 </tbody>
@@ -345,8 +359,18 @@ export default function Results() {
             {(v.comps || []).length > 0 && <button className="secondary small" onClick={() => downloadComps(v.comps, s.bbl || vid)}>
               Download comps CSV
             </button>}
-            {cands && (cands.length === 0 ? <p className="muted small">No other eligible sales nearby.</p> : (
-              <div className="picker table-wrap"><table><tbody>{cands.map((c) => (
+            {cands && cands.length > 0 && (
+              <div className="row filters small">
+                <label className="inline">Within <select value={within} onChange={(ev) => setWithin(Number(ev.target.value))}>
+                  {[0, 0.5, 1, 2, 4].map((k) => <option key={k} value={k}>{k ? `${k} km` : "any distance"}</option>)}</select></label>
+                <label className="inline">Sold since <select value={since} onChange={(ev) => setSince(ev.target.value)}>
+                  <option value="">any date</option>
+                  {[...new Set(cands.map((c) => String(c.sale_date).slice(0, 4)))].sort().map((y) => <option key={y} value={y}>{y}</option>)}</select></label>
+                <span className="muted">{shownCands.length} of {cands.length} sales</span>
+              </div>
+            )}
+            {cands && (shownCands.length === 0 ? <p className="muted small">{cands.length ? "No sales match these filters." : "No other eligible sales nearby."}</p> : (
+              <div className="picker table-wrap"><table><tbody>{shownCands.map((c) => (
                 <tr key={c.sale_id}><td><button className="chip" disabled={busy} onClick={() => edit({ add: [c.sale_id] })}>Add</button></td>
                   <td>{c.sale_date}</td><td>{c.primary_bbl}</td><td className="small">{cls(c.bldgclass_at_sale)}</td><td>{num(c.lotfront)} ft</td>
                   <td>{money(c.price_per_bsf)}/BSF</td><td>{num(c.distance_km, 2)} km</td></tr>
