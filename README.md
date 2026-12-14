@@ -34,6 +34,7 @@ open tab is kept in `?tab=`): Your options (the three options side by side with 
 line, and the PDF), Value history (the value every quarter since Q1 2019, `GET /api/valuations/{id}/history`, each quarter
 uses only sales and deals recorded before it), Who to call, How we got here (the math), Comps (editable, on a map), Nearby
 deals and Your lot.
+Also on the results page: a what-if max FAR slider, an "If dropped" column showing how much each comp moves the land value, filters on Add a comp, and a reason plus the other options when a value is $0. The PDF charts the quarterly value. My valuations can compare 2 to 4 lots (`/compare?ids=`) and flags a lot valued before this quarter whose value has moved 10% or more (`GET /api/valuations/{id}/today`). Front end: `npm run lint`, `npm test` in `web/`.
 The detailed intake (tenants, plans, income property) is still there for sellers who need it. Tests: `tests/test_seller_v2.py`.
 
 **Retrain v2 with new deals:** build the comps (`../data-structure-comps/scripts/build_v5_b3.py`), load them

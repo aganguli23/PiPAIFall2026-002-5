@@ -199,6 +199,33 @@ def history(vid: int, user: dict = Depends(auth.current_user)):
                     "buildable SF. The air rights and ground lease multiples are today's model."}
 
 
+# ---------------------------------------------------------------- value now, for the alerts on My valuations (2026-12-14)
+ALERT_MOVE = 0.10   # My valuations flags a lot whose value has moved this much since it was valued
+
+
+@lru_cache(maxsize=512)
+def _today(subject_json: str, structure: str, ars: float | None, today: date) -> dict | None:
+    r = engines.value_devsite(json.loads(subject_json), [structure], air_rights_sf=ars)
+    r = r[0] if r and not r[0].get("unavailable") else None
+    return {"value": r["value"], "low": r["value_low"], "high": r["value_high"]} if r else None
+
+
+@router.get("/api/valuations/{vid}/today")
+def value_today(vid: int, user: dict = Depends(auth.current_user)):
+    """What the model says this lot is worth today, with today's sales and deals, next to the stored value. Seller comp edits
+    are not carried over: this is the fresh model view."""
+    v = db.one("SELECT * FROM valuations WHERE id = %s AND (user_id = %s OR %s)", (vid, user["id"], user["role"] == "admin"))
+    if not v or v["engine"] != "devsite":
+        raise HTTPException(404, "Valuation not found")
+    ars = (v["inputs"] or {}).get("air_rights_sf")
+    now = _today(json.dumps(v["subject"] or {}, sort_keys=True, default=str), v["structure"] or "fee",
+                 ars if isinstance(ars, (int, float)) else None, date.today())
+    was = float(v["value"] or 0)
+    change = (now["value"] / was - 1) if now and was else None
+    return {"valued": was, "valued_on": v["created_at"].date().isoformat(), "today": now, "change": change,
+            "alert": change is not None and abs(change) >= ALERT_MOVE}
+
+
 # ---------------------------------------------------------------- who to call (brokers, appraisers, environmental firms)
 NEEDS_LABEL = {"development_site": "development sites", "land": "land", "air_rights": "air rights", "ground_lease": "ground leases",
                "lender": "lender appraisals", "condemnation": "litigation and condemnation", "phase_1": "Phase I reports",
