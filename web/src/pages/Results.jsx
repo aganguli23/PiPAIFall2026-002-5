@@ -1,8 +1,9 @@
 // Results for one property, in tabs at the top instead of one long page (2026-12-14): Your options (land sale, ground lease
 // and air rights side by side with the asking-price verdict, then the headline value, range, warnings and the PDF), Value
-// history (the value every quarter since 2014), Who to call, How we got here (every step's real number), Comps (map + table,
+// history (the value every quarter since 2014), Who to call, Comps (map + table,
 // editable), Nearby deals (ground lease and air rights only) and Your lot. The open tab is kept in ?tab= so a refresh, a
-// shared link or a re-value after editing comps opens on the same tab. Referrals and the forecast stay hidden.
+// shared link or a re-value after editing comps opens on the same tab. Referrals and the forecast stay hidden. The How we got
+// here tab was removed (2026-12-14); an income property's net income / cap rate line moved to its first tab.
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import L from "leaflet";
@@ -156,10 +157,6 @@ const CLASS = { V: "Vacant land", G: "Garage / gas station", A: "1-family home",
   E: "Warehouse", F: "Factory", K: "Store", O: "Office", S: "Mixed res/store", M: "Religious", H: "Hotel", Z: "Misc" };
 const cls = (c) => (c ? `${CLASS[c[0]] || "Other"} (${c})` : "–");
 const fmtUnit = (v, unit) => (unit === "per_year" ? `${money(v)}/yr` : money(v));
-const stepVal = (st) => (st.unit === "$" ? money(st.value) : st.unit === "$/yr" ? `${money(st.value)}/yr`
-  : st.unit === "SF" ? `${num(st.value)} SF` : st.unit === "x" ? `${num(st.value, 4)}x`
-  : st.unit === "%" ? `${st.value > 0 ? "+" : ""}${num(st.value * 100, 1)}%` : `${money(st.value)} ${st.unit.replace(/^\$/, "")}`);
-
 // Leaflet measures its box when the map is built, and a hidden tab has no size, so the map is built only while the Comps
 // tab is showing (and rebuilt when the tab is opened again).
 function CompMap({ subject, comps, deals, active }) {
@@ -299,7 +296,6 @@ export default function Results() {
     { key: "overview", label: hasOptions ? "Your options" : "Overview" },
     isDev && { key: "history", label: "Value history" },
     isDev && { key: "professionals", label: "Who to call" },
-    (!isDev || e.steps?.length > 0) && { key: "how", label: "How we got here" },
     isDev && { key: "comps", label: "Comps" },
     isDev && v.structure !== "fee" && { key: "deals", label: "Nearby deals" },
     isDev && { key: "lot", label: "Your lot" },
@@ -337,6 +333,7 @@ export default function Results() {
           {unit === "per_year" && <p className="muted small">Year-1 ground rent: what a ground lessee would pay in the first year, before increases.</p>}
           {e.lease_rent && Number(v.value) > 0 && <LeaseRent total={Number(v.value)} start={e.lease_rent} />}
           {isDev && Number(v.value) > 0 && <AskCheck key={vid} value={Number(v.value)} unit={unit} stored={asking[v.structure]} />}
+          {!isDev && <div className="formula"><span>{money(e.noi)}<small>annual net income</small></span>÷<span>{num((e.cap_rate || 0) * 100, 2)}%<small>cap rate</small></span></div>}
           {e.warnings?.length > 0 && <div className="warnings">{e.warnings.map((w, i) => <p key={i} className="warn small">{w}</p>)}</div>}
           <div className="actions">
             <a className="primary button" href={api.url(`/valuations/${vid}/report`)}>Download PDF</a>
@@ -353,30 +350,6 @@ export default function Results() {
       )}
 
       {isDev && <Panel id="professionals" tab={tab}><Professionals vid={vid} /></Panel>}
-
-      {isDev && e.steps?.length > 0 && (
-        <Panel id="how" tab={tab}>
-          <section className="card">
-            <h3>How we got here</h3>
-            <ol className="steps">
-              {e.steps.map((st) => (
-                <li key={st.key} className={st.key === "result" ? "final" : ""}>
-                  <div><b>{st.label}</b>{st.note && <div className="muted small">{st.note}</div>}</div>
-                  <div className="stepval">{stepVal(st)}</div>
-                </li>
-              ))}
-            </ol>
-          </section>
-        </Panel>
-      )}
-
-      {!isDev && (
-        <Panel id="how" tab={tab}>
-          <section className="card"><h3>How we got here</h3>
-            <div className="formula"><span>{money(e.noi)}<small>annual net income</small></span>÷<span>{num((e.cap_rate || 0) * 100, 2)}%<small>cap rate</small></span></div>
-          </section>
-        </Panel>
-      )}
 
       {isDev && (
         <Panel id="comps" tab={tab}>

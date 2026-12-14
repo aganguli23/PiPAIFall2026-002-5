@@ -43,7 +43,7 @@ describe("Results tabs", () => {
   it("shows every section's tab for a ground lease, opening on the first", async () => {
     open("/results/1");
     await screen.findByRole("tablist");
-    expect(names()).toEqual(["Overview", "Value history", "Who to call", "How we got here", "Comps", "Nearby deals", "Your lot"]);
+    expect(names()).toEqual(["Overview", "Value history", "Who to call", "Comps", "Nearby deals", "Your lot"]);
     expect(selected()).toBe("Overview");
     expect(screen.getByRole("tabpanel")).toHaveAttribute("id", "panel-overview");
   });
@@ -52,7 +52,7 @@ describe("Results tabs", () => {
     open("/results/1", valuation({ structure: "fee", explanation: { unit: "total", steps: [] } }));
     await screen.findByRole("tablist");
     expect(names()).not.toContain("Nearby deals");
-    expect(names()).not.toContain("How we got here");   // no steps, no tab
+    expect(names()).not.toContain("How we got here");   // removed for every valuation
   });
 
   it("calls the first tab Your options when the three options are shown", async () => {
@@ -100,11 +100,17 @@ describe("Results tabs", () => {
   });
 
   it("keeps only the open tab in the Tab key order", async () => {
-    open("/results/1?tab=how");
+    open("/results/1?tab=lot");
     await screen.findByRole("tablist");
     const order = screen.getAllByRole("tab").map((t) => t.tabIndex);
     expect(order.filter((i) => i === 0)).toHaveLength(1);
-    expect(screen.getByRole("tab", { name: "How we got here" })).toHaveAttribute("tabindex", "0");
+    expect(screen.getByRole("tab", { name: "Your lot" })).toHaveAttribute("tabindex", "0");
+  });
+
+  it("opens an old ?tab=how link on the first tab", async () => {
+    open("/results/1?tab=how");
+    await screen.findByRole("tablist");
+    expect(screen.getByRole("tab", { selected: true })).toHaveAttribute("id", "tab-overview");
   });
 });
 
