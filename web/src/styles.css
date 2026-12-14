@@ -275,7 +275,7 @@ input.tiny { width: 80px; padding: 4px 6px; }
 .hist-stats div { font-size: 12px; color: var(--muted); background: #f8fafc; padding: 8px 10px; border-radius: 6px; display: flex; flex-direction: column; }
 .hist-stats b { font-size: 17px; color: var(--text); font-variant-numeric: tabular-nums; }
 .hist-wrap { position: relative; }
-svg.hist { width: 100%; height: auto; display: block; }
+svg.hist { width: 100%; height: auto; display: block; touch-action: pan-y; cursor: crosshair; }
 svg.hist .grid { stroke: #eef1f5; stroke-width: 1; }
 svg.hist .axis { fill: var(--muted); font-size: 11px; }
 svg.hist .band { fill: var(--accent); opacity: .14; }

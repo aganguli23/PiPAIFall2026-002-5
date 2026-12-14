@@ -115,7 +115,22 @@ function CompMap({ subject, comps, deals, active }) {
 function Confidence({ c }) {
   const pct = Math.round((c || 0) * 100);
   const word = pct >= 70 ? "High" : pct >= 45 ? "Medium" : "Low";
-  return <span className={"conf " + word.toLowerCase()} title={`${pct}%`}>{word} confidence</span>;
+  return <span className={"conf " + word.toLowerCase()} title="A model score, not a probability">{word} confidence · {pct}% score</span>;
+}
+
+function downloadComps(comps, filename) {
+  const columns = ["included", "sale_date", "primary_bbl", "zonedist1", "bldgclass_at_sale", "permit_types",
+    "first_permit_date", "lotfront", "bsf", "sale_price", "price_per_bsf", "weight", "distance_km"];
+  const escape = (value) => `"${String(value ?? "").replaceAll('"', '""')}"`;
+  const csv = [columns.join(","), ...comps.map((comp) => columns.map((key) => escape(key === "included" ? (comp[key] ? "yes" : "no") : comp[key])).join(","))].join("\r\n");
+  const url = URL.createObjectURL(new Blob(["\ufeff", csv], { type: "text/csv;charset=utf-8" }));
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = `lotwise-comps-${String(filename).replace(/[^a-z0-9-]/gi, "-")}.csv`;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 // The tab bar (WAI-ARIA tabs): click a tab, or use the arrow keys, Home and End; only the open tab is in the Tab key order.
@@ -307,6 +322,9 @@ export default function Results() {
               onClick={async () => setCands(cands ? null : await api.get(`/valuations/${vid}/candidates`).catch(() => []))}>
               {cands ? "Close" : "Add a comp"}
             </button>
+            {(v.comps || []).length > 0 && <button className="secondary small" onClick={() => downloadComps(v.comps, s.bbl || vid)}>
+              Download comps CSV
+            </button>}
             {cands && (cands.length === 0 ? <p className="muted small">No other eligible sales nearby.</p> : (
               <div className="picker table-wrap"><table><tbody>{cands.map((c) => (
                 <tr key={c.sale_id}><td><button className="chip" disabled={busy} onClick={() => edit({ add: [c.sale_id] })}>Add</button></td>

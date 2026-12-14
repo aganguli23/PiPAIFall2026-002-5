@@ -83,7 +83,9 @@ export default function History({ vid, structure, unit, asking }) {
         </table></div>
       ) : (
         <div className="hist-wrap">
-          <svg ref={svg} viewBox={`0 0 ${W} ${H}`} className="hist" onMouseMove={move} onMouseLeave={() => setHover(null)}
+          <svg ref={svg} viewBox={`0 0 ${W} ${H}`} className="hist" onPointerMove={move}
+            onPointerDown={(e) => { if (e.pointerType === "touch") move(e); }}
+            onPointerLeave={(e) => { if (e.pointerType !== "touch") setHover(null); }}
             role="img" aria-label={`Quarterly value since ${first.q}, now ${money(now.value)}`}>
             {yt.map((t) => (
               <g key={t}>
@@ -109,7 +111,7 @@ export default function History({ vid, structure, unit, asking }) {
               <div className="muted small">{money(h.ppbsf)}/BSF land, {h.comps} comps</div>
             </div>
           )}
-          <div className="muted small">Line: value. Shaded: likely range.{asking ? " Dashed: your asking price." : ""}</div>
+          <div className="muted small">Move over or tap the chart to inspect a quarter. Line: value. Shaded: likely range.{asking ? " Dashed: your asking price." : ""}</div>
         </div>
       )}
       <p className="muted small">{d.note}</p>
