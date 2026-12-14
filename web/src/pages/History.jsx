@@ -30,7 +30,13 @@ export default function History({ vid, structure, unit, asking }) {
   const pts = useMemo(() => (d?.rows || []).map((r) => ({ q: r.quarter, ...(r[structure] || {}) })).filter((p) => p.value != null), [d, structure]);
   if (err) return <section className="card"><h3>How this site's value has moved</h3><p className="muted small">{err}</p></section>;
   if (!d) return <section className="card"><h3>How this site's value has moved</h3><p className="muted small">Re-valuing this lot every quarter since 2019…</p></section>;
-  if (!pts.length || pts.every((p) => !p.value)) return null;
+  if (!pts.length || pts.every((p) => !p.value)) return (   // it has its own tab now, so say why it is empty
+    <section className="card"><h3>How this site's value has moved</h3>
+      <p className="muted small">{structure === "air_rights" && pts.length
+        ? "The lot has no unused buildable SF to sell, so there is no air rights value to chart."
+        : "We could not value this lot in past quarters, so there is no history to chart."}</p>
+    </section>
+  );
 
   const per = unit === "per_year" ? "/yr" : "";
   const top = Math.max(...pts.map((p) => p.high || p.value), asking || 0) * 1.05;

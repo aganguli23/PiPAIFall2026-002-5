@@ -29,9 +29,11 @@ v1 p = 0.000006. Median dollar miss $300K, $274K, $406K. No drift over 21 months
 Slide: `../slides/Lotwise_Model_v2_Summary.pdf` (built by `../slides/build_v2_slide.py`).
 
 **Seller app v2:** one form (address or BBL, optional asking prices, 10 example lots) values the land sale, ground lease
-and air rights at once (`POST /api/valuations/quick`). The results page shows the three options side by side with the
-asking-price verdict (within 15% is in line), a quarterly value history since Q1 2019 (`GET /api/valuations/{id}/history`,
-each quarter uses only sales and deals recorded before it), then the math, the editable comps, nearby deals and the PDF.
+and air rights at once (`POST /api/valuations/quick`). The results page has tabs at the top instead of one long page (the
+open tab is kept in `?tab=`): Your options (the three options side by side with the asking-price verdict, within 15% is in
+line, and the PDF), Value history (the value every quarter since Q1 2019, `GET /api/valuations/{id}/history`, each quarter
+uses only sales and deals recorded before it), Who to call, How we got here (the math), Comps (editable, on a map), Nearby
+deals and Your lot.
 The detailed intake (tenants, plans, income property) is still there for sellers who need it. Tests: `tests/test_seller_v2.py`.
 
 **Retrain v2 with new deals:** build the comps (`../data-structure-comps/scripts/build_v5_b3.py`), load them

@@ -1,18 +1,20 @@
-// Results for one property: a tab per sale structure (fee / air rights / ground lease), the headline value and range,
-// "How we got here" with every step's real number, the comps (map + table, editable), nearby real structure deals,
-// lot facts, warnings, PDF, and a way back to the answers. v2 (2026-12-10): the three ways to sell side by side with the
-// asking-price verdict, and the quarterly value history since 2019. Referrals and the forecast stay hidden.
-import { useEffect, useRef, useState } from "react";
-import { Link, useNavigate, useParams } from "react-router-dom";
+// Results for one property, in tabs at the top instead of one long page (2026-12-14): Your options (land sale, ground lease
+// and air rights side by side with the asking-price verdict, then the headline value, range, warnings and the PDF), Value
+// history (the quarterly value since 2019), Who to call, How we got here (every step's real number), Comps (map + table,
+// editable), Nearby deals (ground lease and air rights only) and Your lot. The open tab is kept in ?tab= so a refresh, a
+// shared link or a re-value after editing comps opens on the same tab. Referrals and the forecast stay hidden.
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import L from "leaflet";
 import { api, label, money, num } from "../api.js";
 import History from "./History.jsx";
 import Professionals from "./Professionals.jsx";
 
-const TAB = { fee: "Land sale", air_rights: "Air rights", ground_lease: "Ground lease" };
+const KIND = { fee: "Land sale", air_rights: "Air rights", ground_lease: "Ground lease" };
 const OPTION = { fee: ["Sell the land", "One payment, you give up the lot"], ground_lease: ["Ground lease it", "Keep the lot, collect rent every year"],
   air_rights: ["Sell air rights", "Keep the lot and its building, sell unused SF"] };
 const ORDER = ["fee", "ground_lease", "air_rights"];
+const NONE = [];     // one shared empty list, so the comp map is not rebuilt on every render
 const BAND = 0.15;   // asking within 15% of the estimate is in line with the market (same rule as the /api/value endpoint)
 function verdict(estimate, asking) {
   if (!asking || !estimate) return null;
@@ -85,10 +87,12 @@ const stepVal = (st) => (st.unit === "$" ? money(st.value) : st.unit === "$/yr" 
   : st.unit === "SF" ? `${num(st.value)} SF` : st.unit === "x" ? `${num(st.value, 4)}x`
   : st.unit === "%" ? `${st.value > 0 ? "+" : ""}${num(st.value * 100, 1)}%` : `${money(st.value)} ${st.unit.replace(/^\$/, "")}`);
 
-function CompMap({ subject, comps, deals }) {
+// Leaflet measures its box when the map is built, and a hidden tab has no size, so the map is built only while the Comps
+// tab is showing (and rebuilt when the tab is opened again).
+function CompMap({ subject, comps, deals, active }) {
   const el = useRef(null);
   useEffect(() => {
-    if (!el.current || !subject?.lat) return;
+    if (!active || !el.current || !subject?.lat) return;
     const map = L.map(el.current, { scrollWheelZoom: false }).setView([subject.lat, subject.lon], 14);
     L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", { attribution: "© OpenStreetMap" }).addTo(map);
     const pts = [[subject.lat, subject.lon]];
@@ -104,7 +108,7 @@ function CompMap({ subject, comps, deals }) {
     });
     if (pts.length > 1) map.fitBounds(pts, { padding: [24, 24] });
     return () => map.remove();
-  }, [subject, comps, deals]);
+  }, [subject, comps, deals, active]);
   return <div ref={el} className="map" />;
 }
 
@@ -114,14 +118,52 @@ function Confidence({ c }) {
   return <span className={"conf " + word.toLowerCase()} title={`${pct}%`}>{word} confidence</span>;
 }
 
+// The tab bar (WAI-ARIA tabs): click a tab, or use the arrow keys, Home and End; only the open tab is in the Tab key order.
+function Tabs({ tabs, tab, onPick }) {
+  const bar = useRef(null);
+  const btn = useRef({});
+  useLayoutEffect(() => {   // on a phone the bar scrolls sideways: keep the open tab in view (moves the bar only, never the page)
+    const el = bar.current, b = btn.current[tab], edge = 32;
+    if (!el || !b || el.scrollWidth <= el.clientWidth) return;
+    if (b.offsetLeft < el.scrollLeft + edge) el.scrollLeft = b.offsetLeft - edge;
+    else if (b.offsetLeft + b.offsetWidth > el.scrollLeft + el.clientWidth - edge) el.scrollLeft = b.offsetLeft + b.offsetWidth - el.clientWidth + edge;
+  }, [tab]);
+  const keys = (ev) => {
+    const i = tabs.findIndex((t) => t.key === tab);
+    const j = { ArrowRight: i + 1, ArrowLeft: i - 1, Home: 0, End: tabs.length - 1 }[ev.key];
+    if (j == null) return;
+    ev.preventDefault();
+    const k = tabs[(j + tabs.length) % tabs.length].key;
+    onPick(k);
+    btn.current[k]?.focus();
+  };
+  return (
+    <div ref={bar} className="rtabs" role="tablist" aria-label="Valuation sections" onKeyDown={keys}>
+      {tabs.map((t) => (
+        <button key={t.key} ref={(b) => { btn.current[t.key] = b; }} type="button" role="tab" id={`tab-${t.key}`}
+          aria-selected={t.key === tab} aria-controls={`panel-${t.key}`} tabIndex={t.key === tab ? 0 : -1}
+          className={t.key === tab ? "on" : ""} onClick={() => onPick(t.key)}>
+          {t.label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+// Every panel stays mounted and only the open one shows, so the value history and "Who to call" still load in the
+// background as soon as the page opens, and switching tabs is instant.
+function Panel({ id, tab, children }) {
+  return <div className="rpanel" role="tabpanel" id={`panel-${id}`} aria-labelledby={`tab-${id}`} hidden={id !== tab}>{children}</div>;
+}
+
 export default function Results() {
   const { vid } = useParams();
   const nav = useNavigate();
+  const [params, setParams] = useSearchParams();
   const [v, setV] = useState(null);
   const [err, setErr] = useState("");
   const [busy, setBusy] = useState(false);
   const [cands, setCands] = useState(null);
-  const [showHow, setShowHow] = useState(true);
 
   useEffect(() => {
     setV(null);
@@ -136,7 +178,8 @@ export default function Results() {
     try {
       const r = await api.post(`/valuations/${vid}/comps`, body);
       setCands(null);
-      nav(`/results/${r.valuation_id}`);
+      const t = params.get("tab");
+      nav(`/results/${r.valuation_id}${t ? `?tab=${t}` : ""}`);   // stay on the tab the edit was made from
     } catch (x) {
       setErr(x.message || "Could not re-value. Please try again.");
     }
@@ -151,44 +194,69 @@ export default function Results() {
   const s = v.subject || {};
   const e = v.explanation || {};
   const unit = e.unit || "total";
-  const deals = e.structure_comps || [];
+  const deals = e.structure_comps || NONE;
   const removedDeals = e.overrides?.removed_structure || [];
   const isDev = v.engine === "devsite";
   const asking = v.inputs?.asking || {};
+  const hasOptions = isDev && v.siblings?.length > 1;
+
+  // the tabs this valuation has, in the order the long page used to show them
+  const tabs = [
+    { key: "overview", label: hasOptions ? "Your options" : "Overview" },
+    isDev && { key: "history", label: "Value history" },
+    isDev && { key: "professionals", label: "Who to call" },
+    (!isDev || e.steps?.length > 0) && { key: "how", label: "How we got here" },
+    isDev && { key: "comps", label: "Comps" },
+    isDev && v.structure !== "fee" && { key: "deals", label: "Nearby deals" },
+    isDev && { key: "lot", label: "Your lot" },
+  ].filter(Boolean);
+  const want = params.get("tab");
+  const tab = tabs.some((t) => t.key === want) ? want : tabs[0].key;
+  const pick = (k) => setParams(k === tabs[0].key ? {} : { tab: k }, { replace: true });
+  const here = tab === tabs[0].key ? "" : `?tab=${tab}`;
 
   return (
     <div className="page results">
       <div className="crumbs"><Link to="/">My valuations</Link> › <span>{s.label || s.address}</span></div>
 
-      {isDev && v.siblings?.length > 1 && <Options sibs={v.siblings} vid={vid} asking={asking} where={s.label} />}
-
-      <section className="card result">
-        <div className="muted small">{isDev ? (e.label || TAB[v.structure] || "Development site") : "Income property"} · valued {new Date(v.created_at).toLocaleDateString()}</div>
+      <div className="results-head">
+        <div className="muted small">{isDev ? (e.label || KIND[v.structure] || "Development site") : "Income property"} · valued {new Date(v.created_at).toLocaleDateString()}</div>
         <h2>{s.label || s.address}</h2>
-        <div className="value">{fmtUnit(v.value, unit)}</div>
-        <div className="muted">
-          Likely range {fmtUnit(v.value_low, unit)} to {fmtUnit(v.value_high, unit)} {v.confidence != null && <Confidence c={v.confidence} />}
-        </div>
-        {unit === "per_year" && <p className="muted small">Year-1 ground rent: what a ground lessee would pay in the first year, before increases.</p>}
-        {isDev && Number(v.value) > 0 && <AskCheck key={vid} value={Number(v.value)} unit={unit} stored={asking[v.structure]} />}
-        {e.overrides && <p className="muted small">Re-valued with your edits · <Link to={`/results/${e.overrides.parent_id}`}>see the previous version</Link></p>}
-        {e.warnings?.length > 0 && <div className="warnings">{e.warnings.map((w, i) => <p key={i} className="warn small">{w}</p>)}</div>}
-        <div className="actions">
-          <a className="primary button" href={api.url(`/valuations/${vid}/report`)}>Download PDF</a>
-          {v.intake_session_id && <Link className="secondary button" to={`/intake/${v.intake_session_id}?form=1`}>Add details</Link>}
-          <Link className="secondary button" to="/">My valuations</Link>
-        </div>
-        {err && <p className="error">{err}</p>}
-      </section>
+        <Tabs tabs={tabs} tab={tab} onPick={pick} />
+      </div>
+      {e.overrides && <p className="muted small revalued">Re-valued with your edits: {fmtUnit(v.value, unit)} · <Link to={`/results/${e.overrides.parent_id}${here}`}>see the previous version</Link></p>}
+      {err && <p className="error">{err}</p>}
 
-      {isDev && <History vid={vid} structure={v.structure || "fee"} unit={unit} asking={asking[v.structure]} />}
+      <Panel id="overview" tab={tab}>
+        {hasOptions && <Options sibs={v.siblings} vid={vid} asking={asking} where={s.label} />}
+        <section className="card result">
+          <div className="value">{fmtUnit(v.value, unit)}</div>
+          <div className="muted">
+            Likely range {fmtUnit(v.value_low, unit)} to {fmtUnit(v.value_high, unit)} {v.confidence != null && <Confidence c={v.confidence} />}
+          </div>
+          {unit === "per_year" && <p className="muted small">Year-1 ground rent: what a ground lessee would pay in the first year, before increases.</p>}
+          {isDev && Number(v.value) > 0 && <AskCheck key={vid} value={Number(v.value)} unit={unit} stored={asking[v.structure]} />}
+          {e.warnings?.length > 0 && <div className="warnings">{e.warnings.map((w, i) => <p key={i} className="warn small">{w}</p>)}</div>}
+          <div className="actions">
+            <a className="primary button" href={api.url(`/valuations/${vid}/report`)}>Download PDF</a>
+            {v.intake_session_id && <Link className="secondary button" to={`/intake/${v.intake_session_id}?form=1`}>Add details</Link>}
+            <Link className="secondary button" to="/">My valuations</Link>
+          </div>
+        </section>
+      </Panel>
 
-      {isDev && <Professionals vid={vid} />}
+      {isDev && (
+        <Panel id="history" tab={tab}>
+          <History vid={vid} structure={v.structure || "fee"} unit={unit} asking={asking[v.structure]} />
+        </Panel>
+      )}
+
+      {isDev && <Panel id="professionals" tab={tab}><Professionals vid={vid} /></Panel>}
 
       {isDev && e.steps?.length > 0 && (
-        <section className="card">
-          <div className="row-between"><h3>How we got here</h3><button className="link" onClick={() => setShowHow(!showHow)}>{showHow ? "Hide" : "Show"}</button></div>
-          {showHow && (
+        <Panel id="how" tab={tab}>
+          <section className="card">
+            <h3>How we got here</h3>
             <ol className="steps">
               {e.steps.map((st) => (
                 <li key={st.key} className={st.key === "result" ? "final" : ""}>
@@ -197,94 +265,102 @@ export default function Results() {
                 </li>
               ))}
             </ol>
-          )}
-        </section>
+          </section>
+        </Panel>
       )}
 
       {!isDev && (
-        <section className="card"><h3>How we got here</h3>
-          <div className="formula"><span>{money(e.noi)}<small>annual net income</small></span>÷<span>{num((e.cap_rate || 0) * 100, 2)}%<small>cap rate</small></span></div>
-        </section>
+        <Panel id="how" tab={tab}>
+          <section className="card"><h3>How we got here</h3>
+            <div className="formula"><span>{money(e.noi)}<small>annual net income</small></span>÷<span>{num((e.cap_rate || 0) * 100, 2)}%<small>cap rate</small></span></div>
+          </section>
+        </Panel>
       )}
 
       {isDev && (
-        <section className="card">
-          <h3>Comparable development sites</h3>
-          <p className="muted small">
-            Sales from the 2 years before this valuation where a new building or demolition permit was filed after the sale, with similar
-            frontage. Uncheck one to drop it and re-value, or add another nearby. Your edits help train the comp picker.
-          </p>
-          <CompMap subject={s} comps={v.comps || []} deals={v.structure !== "fee" ? deals : []} />
-          <div className="table-wrap">
-            <table>
-              <thead><tr><th>Use</th><th>Sold</th><th>Lot</th><th>What was there</th><th>Permit</th><th>Frontage</th><th>Buildable SF</th><th>Price</th><th>$/BSF</th><th>Weight</th><th>Distance</th></tr></thead>
-              <tbody>
-                {(v.comps || []).map((c) => (
-                  <tr key={c.sale_id} className={c.included ? "" : "excluded"}>
-                    <td><input type="checkbox" disabled={busy} checked={c.included} onChange={() => edit(c.included ? { remove: [c.sale_id] } : { add: [c.sale_id] })} /></td>
-                    <td>{c.sale_date}</td><td>{c.primary_bbl}{c.lots_in_sale > 1 ? ` +${c.lots_in_sale - 1}` : ""}<div className="muted small">{c.zonedist1}</div></td>
-                    <td className="small">{cls(c.bldgclass_at_sale)}</td>
-                    <td className="small">{(c.permit_types || "").replace("DM", "Demolition").replace("NB", "New building").replace(",", ", ")}<div className="muted small">{c.first_permit_date}</div></td>
-                    <td>{num(c.lotfront)} ft</td><td>{num(c.bsf)}</td><td>{money(c.sale_price)}</td><td><b>{money(c.price_per_bsf)}</b></td>
-                    <td>{c.weight != null ? Math.round(c.weight * 100) + "%" : "–"}</td><td>{num(c.distance_km, 2)} km</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-          <button className="secondary small" disabled={busy}
-            onClick={async () => setCands(cands ? null : await api.get(`/valuations/${vid}/candidates`).catch(() => []))}>
-            {cands ? "Close" : "Add a comp"}
-          </button>
-          {cands && (cands.length === 0 ? <p className="muted small">No other eligible sales nearby.</p> : (
-            <div className="picker table-wrap"><table><tbody>{cands.map((c) => (
-              <tr key={c.sale_id}><td><button className="chip" disabled={busy} onClick={() => edit({ add: [c.sale_id] })}>Add</button></td>
-                <td>{c.sale_date}</td><td>{c.primary_bbl}</td><td className="small">{cls(c.bldgclass_at_sale)}</td><td>{num(c.lotfront)} ft</td>
-                <td>{money(c.price_per_bsf)}/BSF</td><td>{num(c.distance_km, 2)} km</td></tr>
-            ))}</tbody></table></div>
-          ))}
-        </section>
-      )}
-
-      {isDev && v.structure !== "fee" && (
-        <section className="card">
-          <h3>Nearby {TAB[v.structure].toLowerCase()} deals</h3>
-          {deals.length === 0 && removedDeals.length === 0 ? (
-            <p className="muted small">No real {TAB[v.structure].toLowerCase()} deals within 1 mile in the 2 years before this valuation, so the value uses the calibrated multiple.</p>
-          ) : (
+        <Panel id="comps" tab={tab}>
+          <section className="card">
+            <h3>Comparable development sites</h3>
+            <p className="muted small">
+              Sales from the 2 years before this valuation where a new building or demolition permit was filed after the sale, with similar
+              frontage. Uncheck one to drop it and re-value, or add another nearby. Your edits help train the comp picker.
+            </p>
+            <CompMap subject={s} comps={v.comps || NONE} deals={v.structure !== "fee" ? deals : NONE} active={tab === "comps"} />
             <div className="table-wrap">
               <table>
-                <thead><tr><th>Use</th><th>Address</th><th>Date</th><th>{v.structure === "air_rights" ? "Price" : "Year-1 rent"}</th><th>{v.structure === "air_rights" ? "Rights SF" : "Lot BSF"}</th><th>{v.structure === "air_rights" ? "$/rights SF" : "Rent $/BSF"}</th><th>Weight</th><th>Distance</th></tr></thead>
+                <thead><tr><th>Use</th><th>Sold</th><th>Lot</th><th>What was there</th><th>Permit</th><th>Frontage</th><th>Buildable SF</th><th>Price</th><th>$/BSF</th><th>Weight</th><th>Distance</th></tr></thead>
                 <tbody>
-                  {deals.map((d) => (
-                    <tr key={d.id}>
-                      <td><input type="checkbox" checked disabled={busy} onChange={() => edit({ remove_structure: [d.id] })} /></td>
-                      <td>{d.address}</td><td>{d.deal_date}</td><td>{money(d.comp_metric_value)}</td><td>{num(d.comp_metric_sf)}</td>
-                      <td><b>{money(d.metric_per_sf)}</b></td><td>{d.weight_share != null ? Math.round(d.weight_share * 100) + "%" : "–"}</td><td>{num(d.distance_km, 2)} km</td>
+                  {(v.comps || []).map((c) => (
+                    <tr key={c.sale_id} className={c.included ? "" : "excluded"}>
+                      <td><input type="checkbox" disabled={busy} checked={c.included} onChange={() => edit(c.included ? { remove: [c.sale_id] } : { add: [c.sale_id] })} /></td>
+                      <td>{c.sale_date}</td><td>{c.primary_bbl}{c.lots_in_sale > 1 ? ` +${c.lots_in_sale - 1}` : ""}<div className="muted small">{c.zonedist1}</div></td>
+                      <td className="small">{cls(c.bldgclass_at_sale)}</td>
+                      <td className="small">{(c.permit_types || "").replace("DM", "Demolition").replace("NB", "New building").replace(",", ", ")}<div className="muted small">{c.first_permit_date}</div></td>
+                      <td>{num(c.lotfront)} ft</td><td>{num(c.bsf)}</td><td>{money(c.sale_price)}</td><td><b>{money(c.price_per_bsf)}</b></td>
+                      <td>{c.weight != null ? Math.round(c.weight * 100) + "%" : "–"}</td><td>{num(c.distance_km, 2)} km</td>
                     </tr>
-                  ))}
-                  {removedDeals.map((id) => (
-                    <tr key={id} className="excluded"><td><input type="checkbox" checked={false} disabled={busy} onChange={() => edit({ restore_structure: [id] })} /></td>
-                      <td colSpan={7} className="muted small">Deal #{id} removed by you</td></tr>
                   ))}
                 </tbody>
               </table>
             </div>
-          )}
-        </section>
+            <button className="secondary small" disabled={busy}
+              onClick={async () => setCands(cands ? null : await api.get(`/valuations/${vid}/candidates`).catch(() => []))}>
+              {cands ? "Close" : "Add a comp"}
+            </button>
+            {cands && (cands.length === 0 ? <p className="muted small">No other eligible sales nearby.</p> : (
+              <div className="picker table-wrap"><table><tbody>{cands.map((c) => (
+                <tr key={c.sale_id}><td><button className="chip" disabled={busy} onClick={() => edit({ add: [c.sale_id] })}>Add</button></td>
+                  <td>{c.sale_date}</td><td>{c.primary_bbl}</td><td className="small">{cls(c.bldgclass_at_sale)}</td><td>{num(c.lotfront)} ft</td>
+                  <td>{money(c.price_per_bsf)}/BSF</td><td>{num(c.distance_km, 2)} km</td></tr>
+              ))}</tbody></table></div>
+            ))}
+          </section>
+        </Panel>
+      )}
+
+      {isDev && v.structure !== "fee" && (
+        <Panel id="deals" tab={tab}>
+          <section className="card">
+            <h3>Nearby {KIND[v.structure].toLowerCase()} deals</h3>
+            {deals.length === 0 && removedDeals.length === 0 ? (
+              <p className="muted small">No real {KIND[v.structure].toLowerCase()} deals within 1 mile in the 2 years before this valuation, so the value uses the calibrated multiple.</p>
+            ) : (
+              <div className="table-wrap">
+                <table>
+                  <thead><tr><th>Use</th><th>Address</th><th>Date</th><th>{v.structure === "air_rights" ? "Price" : "Year-1 rent"}</th><th>{v.structure === "air_rights" ? "Rights SF" : "Lot BSF"}</th><th>{v.structure === "air_rights" ? "$/rights SF" : "Rent $/BSF"}</th><th>Weight</th><th>Distance</th></tr></thead>
+                  <tbody>
+                    {deals.map((d) => (
+                      <tr key={d.id}>
+                        <td><input type="checkbox" checked disabled={busy} onChange={() => edit({ remove_structure: [d.id] })} /></td>
+                        <td>{d.address}</td><td>{d.deal_date}</td><td>{money(d.comp_metric_value)}</td><td>{num(d.comp_metric_sf)}</td>
+                        <td><b>{money(d.metric_per_sf)}</b></td><td>{d.weight_share != null ? Math.round(d.weight_share * 100) + "%" : "–"}</td><td>{num(d.distance_km, 2)} km</td>
+                      </tr>
+                    ))}
+                    {removedDeals.map((id) => (
+                      <tr key={id} className="excluded"><td><input type="checkbox" checked={false} disabled={busy} onChange={() => edit({ restore_structure: [id] })} /></td>
+                        <td colSpan={7} className="muted small">Deal #{id} removed by you</td></tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </section>
+        </Panel>
       )}
 
       {isDev && (
-        <section className="card">
-          <h3>Your lot</h3>
-          <div className="facts">
-            <div>BBL<b>{s.bbl}</b></div><div>Neighborhood<b>{s.nta_name}</b></div><div>Zoning<b>{s.zonedist1}</b></div>
-            <div>Lot area<b>{num(s.lotarea)} SF</b></div><div>Frontage<b>{num(s.lotfront)} ft</b></div><div>Max FAR<b>{s.max_far || "–"}</b></div>
-            <div>Buildable SF<b>{num(s.bsf)}</b></div><div>Existing floor area<b>{num(s.bldgarea)} SF</b></div>
-            <div>Unused buildable SF<b>{num(Math.max((s.bsf || 0) - (s.bldgarea || 0), 0))}</b></div>
-            <div>MIH area<b>{s.mih === "Y" ? "Yes" : "No"}</b></div><div>Nearest subway<b>{num(s.subway_dist_m)} m</b></div>
-          </div>
-        </section>
+        <Panel id="lot" tab={tab}>
+          <section className="card">
+            <h3>Your lot</h3>
+            <div className="facts">
+              <div>BBL<b>{s.bbl}</b></div><div>Neighborhood<b>{s.nta_name}</b></div><div>Zoning<b>{s.zonedist1}</b></div>
+              <div>Lot area<b>{num(s.lotarea)} SF</b></div><div>Frontage<b>{num(s.lotfront)} ft</b></div><div>Max FAR<b>{s.max_far || "–"}</b></div>
+              <div>Buildable SF<b>{num(s.bsf)}</b></div><div>Existing floor area<b>{num(s.bldgarea)} SF</b></div>
+              <div>Unused buildable SF<b>{num(Math.max((s.bsf || 0) - (s.bldgarea || 0), 0))}</b></div>
+              <div>MIH area<b>{s.mih === "Y" ? "Yes" : "No"}</b></div><div>Nearest subway<b>{num(s.subway_dist_m)} m</b></div>
+            </div>
+          </section>
+        </Panel>
       )}
     </div>
   );
