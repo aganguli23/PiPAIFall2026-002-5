@@ -9,7 +9,14 @@ async function call(method, path, body) {
     body: body ? JSON.stringify(body) : undefined,
   });
   const text = await res.text();
-  const data = text ? JSON.parse(text) : null;
+  let data = null;
+  if (text) {
+    try {
+      data = JSON.parse(text);
+    } catch (error) {
+      if (res.ok) throw new Error("The server returned an invalid response.", { cause: error });
+    }
+  }
   if (!res.ok) {
     const d = data?.detail;
     const err = new Error(typeof d === "string" ? d : d?.message || `Request failed (${res.status})`);

@@ -10,12 +10,13 @@ Steps (all on the Mac; the table is migrated to the e2-micro with deploy/migrate
   geocode   address -> BBL, lat/lon (NYC GeoSearch) -> NTA; computes $/BSF where price and buildable SF are both given
   dedupe    the same sale reported by several sources keeps one usable row
 
-  cd lotwise/final/api && PYTHONPATH=. ../models/.venv/bin/python ../pipelines/broker_deals.py --steps seed,discover,extract,geocode,dedupe
+    From the repo root: PYTHONPATH=api python pipelines/broker_deals.py --steps seed,discover,extract,geocode,dedupe
 Polite by design: an honest user agent, robots.txt checked per URL, 3 s between requests to the same host."""
 import argparse
 import csv
 import json
 import math
+import os
 import re
 import sys
 import threading
@@ -32,16 +33,11 @@ import httpx
 from psycopg.types.json import Jsonb
 
 APP = Path(__file__).resolve().parents[1]
-ROOT = APP.parents[1]
 sys.path.insert(0, str(APP / "api"))
 from lotwise import db, property_lookup as PL  # noqa: E402
 
-ENV = {}
-for line in open(ROOT / ".env"):
-    line = line.strip()
-    if line and not line.startswith("#") and "=" in line:
-        k, v = line.split("=", 1)
-        ENV[k.strip()] = v.strip().strip('"').strip("'")
+# lotwise.config loads the master and API-local .env files before these values are read.
+ENV = {key: os.environ.get(key, "") for key in ("ANTHROPIC_API_KEY", "SERPAPI_API_KEY")}
 
 UA = "LotwiseDealScanner/1.0 (+https://35.211.113.29/lotwise/)"
 MODEL = "claude-opus-5-5"
@@ -71,9 +67,15 @@ def allowed(url: str) -> bool:
         rp = urllib.robotparser.RobotFileParser()
         try:
             r = http.get(f"https://{host}/robots.txt")
-            rp.parse(r.text.splitlines() if r.status_code == 200 else [])
+            if r.status_code == 200:
+                rp.parse(r.text.splitlines())
+            elif r.status_code == 404:
+                # A confirmed missing robots.txt has no rules; transient/server errors do not.
+                rp.parse([])
+            else:
+                rp.parse(["User-agent: *", "Disallow: /"])
         except httpx.HTTPError:
-            rp.parse([])
+            rp.parse(["User-agent: *", "Disallow: /"])
         _robots[host] = rp
     return _robots[host].can_fetch(UA, url)
 
@@ -164,11 +166,12 @@ def upsert(row: dict):
 
 
 def money(v) -> float | None:
-    s = re.sub(r"[^\d.]", "", str(v or ""))
-    try:
-        return float(s) if s else None
-    except ValueError:
+    match = re.fullmatch(r"\s*\$?\s*((?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d+)?)\s*([kmb])?\s*", str(v or ""), re.I)
+    if not match:
         return None
+    amount = float(match.group(1).replace(",", ""))
+    multiplier = {"k": 1_000, "m": 1_000_000, "b": 1_000_000_000}.get((match.group(2) or "").lower(), 1)
+    return amount * multiplier
 
 
 def step_seed(path: Path):
@@ -273,7 +276,12 @@ def extract_one(kind: str, r: dict):
 
 
 def clean_date(s) -> str | None:
-    return s if s and re.fullmatch(r"\d{4}-\d{2}-\d{2}", s) else None
+    if not isinstance(s, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", s):
+        return None
+    try:
+        return date.fromisoformat(s).isoformat()
+    except ValueError:
+        return None
 
 
 def fill_seed(url: str, deals: list[dict]):
@@ -326,9 +334,7 @@ def step_dedupe():
     keep: list[dict] = []
     filled = lambda r: sum(r.get(k) is not None for k in ("sale_price", "buildable_sf", "price_per_bsf", "announced", "named_brokers"))  # noqa: E731
     for r in rows:
-        twin = next((k for k in keep if (r["bbl"] and r["bbl"] == k["bbl"]) or
-                     (math.hypot((r["lat"] - k["lat"]) * 111000, (r["lon"] - k["lon"]) * 84000) < 60
-                      and (not r["sale_price"] or not k["sale_price"] or abs(float(r["sale_price"]) / float(k["sale_price"]) - 1) < 0.03))), None)
+        twin = next((k for k in keep if same_transaction(r, k)), None)
         if twin:
             loser, winner = (r, twin) if filled(twin) >= filled(r) or twin["origin"] == "seed_csv" else (twin, r)
             db.run("UPDATE broker_deals SET usable = false, raw = raw || %s WHERE id = %s", (Jsonb({"duplicate_of": winner["id"]}), loser["id"]))
@@ -341,6 +347,23 @@ def step_dedupe():
     db.run("UPDATE broker_deals SET usable = false WHERE usable AND (lat IS NULL OR (sale_price IS NULL AND price_per_bsf IS NULL))")
     n = db.one("SELECT count(*) n, count(*) FILTER (WHERE usable) u FROM broker_deals")
     print(f"dedupe: {n['n']} rows, {n['u']} usable")
+
+
+def same_transaction(a: dict, b: dict) -> bool:
+    same_site = bool(a.get("bbl") and a["bbl"] == b.get("bbl")) or (
+        math.hypot((a["lat"] - b["lat"]) * 111000, (a["lon"] - b["lon"]) * 84000) < 60
+    )
+    if not same_site:
+        return False
+
+    price_a, price_b = a.get("sale_price"), b.get("sale_price")
+    if price_a and price_b and abs(float(price_a) / float(price_b) - 1) >= 0.03:
+        return False
+
+    date_a, date_b = clean_date(a.get("announced")), clean_date(b.get("announced"))
+    if date_a and date_b and abs((date.fromisoformat(date_a) - date.fromisoformat(date_b)).days) > 365:
+        return False
+    return True
 
 
 if __name__ == "__main__":

@@ -1,6 +1,6 @@
 """v2 seller endpoints: v1's /api/value contract, the one-step valuation and the quarterly history.
 
-  cd lotwise/final/api && .venv/bin/python -m pytest -q ../tests/test_seller_v2.py      (needs the local lotwise DB)"""
+    PYTHONPATH=api python -m pytest -q tests/test_seller_v2.py      (endpoint tests need the local lotwise DB)"""
 from datetime import date
 
 import pytest

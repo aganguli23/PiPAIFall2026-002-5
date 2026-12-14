@@ -141,7 +141,7 @@ One sided Wilcoxon signed rank test on the same sales: v1 vs random p = 3.1 x 10
 | Intake | Claude Sonnet 5.5 conversation (chat with streamed replies, or voice) fills the live form through tools (`update_form`, `lookup_property`); red outlines for gaps; seller edits; seller checks T&C manually. Rule-based fallback if the API is down. |
 | Voice | RealtimeVoiceChat browser client (MIT, ported to React) + server: energy VAD → gpt-4o-mini-transcribe → same Sonnet agent → gpt-4o-mini-tts streamed sentence by sentence; barge-in. |
 | Lookup | address → GeoSearch BBL → PLUTO → zoning-table FAR → NTA 2020 → BSF, subway distance, nearest pedestrian count |
-| Dev-site engine | comp picker scores candidates (baseline similarity ranker now; your trained CatBoost later) → top-k weighted, NTA-normalized $/BSF × NTA multiple × structure factor × (1 + sway from verified nearby ground-lease/air-rights comps) × BSF; range + confidence + warnings |
+| Dev-site engine | comp picker scores candidates (hand-weighted similarity plus a trained CatBoost correction) → top-k weighted, NTA-normalized $/BSF × NTA multiple × structure factor × (1 + sway from verified nearby ground-lease/air-rights comps) × BSF; range + confidence + warnings |
 | Reverse engine | calibration workbench and batch: implied all-in multiple, implied NTA multiple, implied structure factor |
 | Fundamental engine | annual net rents for the use case ÷ cap rate |
 | Results | value, formula, lot facts, map, comps with weights and reasons, remove/add comps → re-valued (edits logged as training labels), PDF, referral opt-in |
@@ -150,10 +150,10 @@ One sided Wilcoxon signed rank test on the same sales: v1 vs random p = 3.1 x 10
 | Data | 2,839 DOF development-site sales 2016–2025 (2,332 model-usable), 214 zoning codes, 262 NTAs, 493 stations, 114 pedestrian-count locations, market index |
 
 Placeholders that you replace by entering data (no code changes): NTA multiples (1.0), structure factors (1.0), comp picker
-(baseline), referral matcher (rules-v1), price forecast (none).
+(hand-weighted score plus CatBoost correction), referral matcher (rules-v1), price forecast (none).
 
 ## Your next steps (models/README.md has the commands)
-1. Train the comp picker → export → activate → redeploy.
+1. Evaluate the comp picker on new sales → retrain and redeploy if it improves held-out accuracy.
 2. Review the ACRIS queues + add traded.co / The Real Deal deals.
 3. Reverse-value them (all three structures) and batch-reverse sold development sites.
 4. Set NTA multiples and structure factors; promote verified deals to structure comps.
