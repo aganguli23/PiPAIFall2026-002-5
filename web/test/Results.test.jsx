@@ -25,8 +25,8 @@ function Where() {
   return <div data-testid="where">{l.pathname + l.search}</div>;
 }
 
-function open(url, v = valuation()) {
-  get.mockImplementation((p) => (p === "/valuations/1" ? Promise.resolve(v) : Promise.resolve(null)));   // history and Who to call stay loading
+function open(url, v = valuation(), id = "1") {
+  get.mockImplementation((p) => (p === `/valuations/${id}` ? Promise.resolve(v) : Promise.resolve(null)));   // history and Who to call stay loading
   render(
     <MemoryRouter initialEntries={[url]}>
       <Routes><Route path="/results/:vid" element={<><Results /><Where /></>} /></Routes>
@@ -105,5 +105,18 @@ describe("Results tabs", () => {
     const order = screen.getAllByRole("tab").map((t) => t.tabIndex);
     expect(order.filter((i) => i === 0)).toHaveLength(1);
     expect(screen.getByRole("tab", { name: "How we got here" })).toHaveAttribute("tabindex", "0");
+  });
+});
+
+describe("A $0 value", () => {
+  beforeEach(() => get.mockReset());
+
+  it("says why air rights are $0 and links to the land sale", async () => {
+    open("/results/3", valuation({ id: 3, structure: "air_rights", value: 0, value_low: 0, value_high: 0, explanation: { unit: "total", steps: [] },
+      subject: { label: "12 Main St", bsf: 10000, bldgarea: 12000 },
+      siblings: [{ id: 1, structure: "fee", value: 2000000, unit: "total" }, { id: 3, structure: "air_rights", value: 0 }] }), "3");
+    expect(await screen.findByText(/12,000 SF built of 10,000 buildable SF/)).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Land sale $2,000,000" })).toHaveAttribute("href", "/results/1");
+    expect(screen.queryByText(/Likely range/)).not.toBeInTheDocument();
   });
 });

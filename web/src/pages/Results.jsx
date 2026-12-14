@@ -64,6 +64,24 @@ function Options({ sibs, vid, asking, where }) {
   );
 }
 
+// A $0 value says why, and points to the options that do have a value (2026-12-14).
+function Zero({ v, s, sibs }) {
+  const others = sibs.filter((t) => String(t.id) !== String(v.id) && Number(t.value) > 0);
+  const why = v.structure === "air_rights"
+    ? `The lot is already built to its zoning limit: ${num(s.bldgarea)} SF built of ${num(s.bsf)} buildable SF, so there are no unused air rights to sell.`
+    : !Number(s.bsf) ? "The zoning tables give this lot no buildable SF, so there is nothing to price per buildable SF."
+    : "None of the comparable sales could be used for this lot, so we could not put a price on it.";
+  return (
+    <div className="zero">
+      <p>{why}</p>
+      {v.structure === "air_rights" && <p className="muted small">If you know of SF you can sell (for example from a zoning bonus), enter it in a detailed valuation.</p>}
+      {others.length > 0 && <p className="small">Instead: {others.map((t, i) => (
+        <span key={t.id}>{i ? " or " : ""}<Link to={`/results/${t.id}`}>{KIND[t.structure] || label(t.structure)} {fmtUnit(t.value, t.unit)}</Link></span>
+      ))}.</p>}
+    </div>
+  );
+}
+
 function AskCheck({ value, unit, stored }) {
   const [a, setA] = useState("");
   const n = Number(String(a).replace(/[^\d]/g, "")) || stored || null;
@@ -246,9 +264,11 @@ export default function Results() {
         {hasOptions && <Options sibs={v.siblings} vid={vid} asking={asking} where={s.label} />}
         <section className="card result">
           <div className="value">{fmtUnit(v.value, unit)}</div>
-          <div className="muted">
-            Likely range {fmtUnit(v.value_low, unit)} to {fmtUnit(v.value_high, unit)} {v.confidence != null && <Confidence c={v.confidence} />}
-          </div>
+          {isDev && !Number(v.value) ? <Zero v={v} s={s} sibs={v.siblings || NONE} /> : (
+            <div className="muted">
+              Likely range {fmtUnit(v.value_low, unit)} to {fmtUnit(v.value_high, unit)} {v.confidence != null && <Confidence c={v.confidence} />}
+            </div>
+          )}
           {unit === "per_year" && <p className="muted small">Year-1 ground rent: what a ground lessee would pay in the first year, before increases.</p>}
           {isDev && Number(v.value) > 0 && <AskCheck key={vid} value={Number(v.value)} unit={unit} stored={asking[v.structure]} />}
           {e.warnings?.length > 0 && <div className="warnings">{e.warnings.map((w, i) => <p key={i} className="warn small">{w}</p>)}</div>}

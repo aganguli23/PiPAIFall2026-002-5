@@ -233,6 +233,8 @@ input.tiny { width: 80px; padding: 4px 6px; }
 .results .tabs a.on small { color: #dfe7f1; }
 .results .actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 14px; }
 .results .warnings { margin-top: 10px; }
+.result .zero { max-width: 640px; }
+.result .zero p { margin: 4px 0; }
 .conf { display: inline-block; margin-left: 8px; padding: 2px 9px; border-radius: 10px; font-size: 12px; font-weight: 600; }
 .conf.high { background: #e3f6ea; color: #1e7b45; } .conf.medium { background: #fff4dc; color: #8a6100; } .conf.low { background: #fde8e6; color: #a5281b; }
 .row-between { display: flex; justify-content: space-between; align-items: center; }
