@@ -57,10 +57,22 @@ def get(vid: int, user: dict = Depends(auth.current_user)):
     return {**v, "comps": _comps(vid), "siblings": _siblings(v)}
 
 
+def _history_points(v: dict) -> list[dict] | None:
+    """This structure's value every quarter since 2019 for the PDF chart (the Value history tab's numbers, cached there)."""
+    if v["engine"] != "devsite":
+        return None
+    try:
+        from .routes_seller import history_rows
+        k = v["structure"] or "fee"
+        return [{"quarter": r["quarter"], **r[k]} for r in history_rows(v) if r.get(k)]
+    except Exception:   # the chart is extra: never fail the report over it
+        return None
+
+
 @router.get("/{vid}/report")
 def report(vid: int, user: dict = Depends(auth.current_user)):
     v = _valuation(vid, user)
-    pdf, digest = build_pdf(v, _comps(vid), _siblings(v))
+    pdf, digest = build_pdf(v, _comps(vid), _siblings(v), _history_points(v))
     db.run("INSERT INTO reports (valuation_id, sha256, pdf) VALUES (%s, %s, %s)", (vid, digest, pdf))
     return Response(pdf, media_type="application/pdf",
                     headers={"Content-Disposition": f'attachment; filename="lotwise-valuation-{vid}.pdf"', "X-Report-SHA256": digest})

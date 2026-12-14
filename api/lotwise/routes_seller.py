@@ -179,16 +179,22 @@ def _history(subject_json: str, structures: tuple, ars: float | None, today: dat
     return rows
 
 
+def history_rows(v: dict) -> list[dict]:
+    """Every quarter's value for a valuation's lot (cached per lot and day). Also used by the PDF report."""
+    s = v["subject"] or {}
+    ars = (v["inputs"] or {}).get("air_rights_sf")
+    structures = tuple(x for x in STRUCTURES if x == "fee" or covers_structures(s))
+    return _history(json.dumps(s, sort_keys=True, default=str), structures, ars if isinstance(ars, (int, float)) else None, date.today())
+
+
 @router.get("/api/valuations/{vid}/history")
 def history(vid: int, user: dict = Depends(auth.current_user)):
     v = db.one("SELECT * FROM valuations WHERE id = %s AND (user_id = %s OR %s)", (vid, user["id"], user["role"] == "admin"))
     if not v or v["engine"] != "devsite":
         raise HTTPException(404, "Valuation not found")
     s = v["subject"] or {}
-    ars = (v["inputs"] or {}).get("air_rights_sf")
     structures = tuple(x for x in STRUCTURES if x == "fee" or covers_structures(s))
-    rows = _history(json.dumps(s, sort_keys=True, default=str), structures, ars if isinstance(ars, (int, float)) else None, date.today())
-    return {"structures": list(structures), "rows": rows,
+    return {"structures": list(structures), "rows": history_rows(v),
             "note": "Each quarter uses only the sales and deals recorded before that quarter ended, on today's zoning and "
                     "buildable SF. The air rights and ground lease multiples are today's model."}
 

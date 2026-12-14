@@ -45,7 +45,53 @@ def _table(pdf: FPDF, cols: list[tuple[str, int]], rows: list[list]):
         pdf.ln()
 
 
-def build_pdf(valuation: dict, comps: list[dict], siblings: list[dict] | None = None) -> tuple[bytes, str]:
+def _short(v: float) -> str:
+    return f"${v / 1e6:.1f}M" if v >= 1e6 else f"${v / 1e3:.0f}K" if v >= 1e3 else f"${v:.0f}"
+
+
+def _history_chart(pdf: FPDF, pts: list[dict], per_year: bool):
+    """The value every quarter since 2019 as a line over its likely range (2026-12-14), like the Value history tab."""
+    pts = [p for p in pts if p.get("value")]
+    if len(pts) < 2:
+        return
+    pdf.ln(3)
+    pdf.set_font("Helvetica", "B", 10)
+    pdf.cell(0, 7, "How this site's value has moved", new_x="LMARGIN", new_y="NEXT")
+    x0, y0, w, h = pdf.l_margin + 16, pdf.get_y() + 2, 160, 48
+    if y0 + h + 14 > pdf.h - pdf.b_margin:
+        pdf.add_page()
+        y0 = pdf.get_y() + 2
+    top = max(float(p.get("high") or p["value"]) for p in pts) * 1.05
+    X = lambda i: x0 + w * i / (len(pts) - 1)
+    Y = lambda v: y0 + h - h * float(v) / top
+    pdf.set_font("Helvetica", "", 7)
+    pdf.set_draw_color(225, 229, 235)
+    for k in range(5):                                       # gridlines with $ labels
+        v = top * k / 4
+        pdf.line(x0, Y(v), x0 + w, Y(v))
+        pdf.text(pdf.l_margin, Y(v) + 1, _short(v) + ("/yr" if per_year and k else ""))
+    band = [(X(i), Y(p.get("high") or p["value"])) for i, p in enumerate(pts)] + \
+           [(X(i), Y(p.get("low") or p["value"])) for i, p in reversed(list(enumerate(pts)))]
+    pdf.set_fill_color(214, 226, 240)
+    pdf.polygon(band, style="F")
+    pdf.set_draw_color(27, 54, 93)
+    pdf.set_line_width(0.6)
+    pdf.polyline([(X(i), Y(p["value"])) for i, p in enumerate(pts)])
+    pdf.set_line_width(0.2)
+    pdf.set_draw_color(0, 0, 0)
+    for i, p in enumerate(pts):                              # a label on each year's first quarter
+        if p["quarter"].startswith("Q1") or i == 0:
+            pdf.text(X(i) - 3, y0 + h + 4, p["quarter"][-4:])
+    first, now = pts[0], pts[-1]
+    pdf.set_xy(pdf.l_margin, y0 + h + 6)
+    pdf.set_font("Helvetica", "", 8)
+    pdf.multi_cell(0, 4, _t(f"{first['quarter']}: {_money(first['value'])}   {now['quarter']}: {_money(now['value'])}   "
+                            f"({(float(now['value']) / float(first['value']) - 1) * 100:+.0f}%). Line: value. Shaded: likely range. "
+                            "Each quarter uses only the sales and deals recorded before it."), new_x="LMARGIN", new_y="NEXT")
+
+
+def build_pdf(valuation: dict, comps: list[dict], siblings: list[dict] | None = None,
+              history: list[dict] | None = None) -> tuple[bytes, str]:
     e = valuation.get("explanation") or {}
     unit = e.get("unit", "total")
     s = valuation.get("subject") or {}
@@ -90,6 +136,9 @@ def build_pdf(valuation: dict, comps: list[dict], siblings: list[dict] | None = 
         pdf.set_font("Helvetica", "", 9)
         pdf.cell(0, 5, _t(f"Annual net operating income {_money(e.get('noi'))} / cap rate {float(e.get('cap_rate') or 0) * 100:.2f}%"),
                  new_x="LMARGIN", new_y="NEXT")
+
+    if history:
+        _history_chart(pdf, history, unit == "per_year")
 
     included = [c for c in comps if c.get("included", True)]
     if included:
