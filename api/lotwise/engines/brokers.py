@@ -25,6 +25,14 @@ def model() -> dict:
     return json.loads(STORE.read_text())
 
 
+@lru_cache(maxsize=1)
+def phones() -> dict[str, str]:
+    """Each firm's public office line, for the Call button (model_store/broker_phones.json, {firm: "(212) 555-0100"}).
+    A firm without one gets a Contact button to its website instead."""
+    p = STORE.with_name("broker_phones.json")
+    return json.loads(p.read_text()) if p.exists() else {}
+
+
 def deals(today: date, bbl: str | None) -> list[dict]:
     """Deals of firms still in business. The site's own past sale is left out."""
     rows = db.all("""SELECT * FROM broker_deals WHERE usable AND lat IS NOT NULL AND sale_price > 0 AND broker_firm IS NOT NULL AND bbl IS DISTINCT FROM %s

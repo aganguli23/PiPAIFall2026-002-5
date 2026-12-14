@@ -474,7 +474,7 @@ CREATE TABLE IF NOT EXISTS broker_referrals (
   id            serial PRIMARY KEY,
   valuation_id  int NOT NULL REFERENCES valuations(id) ON DELETE CASCADE,
   firm          text NOT NULL,
-  event         text NOT NULL,          -- shown | website
+  event         text NOT NULL,          -- shown | website | call
   slot          int,                    -- 1 to 3 earned, 4 sponsored
   sponsored     boolean NOT NULL DEFAULT false,
   created_at    timestamptz NOT NULL DEFAULT now(),

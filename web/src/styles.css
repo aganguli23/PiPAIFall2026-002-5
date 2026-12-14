@@ -325,6 +325,11 @@ svg.hist .ask { stroke: var(--red); stroke-width: 1.5; stroke-dasharray: 6 4; }
 .option.soft .ovalue { font-size: 19px; font-weight: 600; }
 .starttag { display: inline-block; margin-left: 8px; padding: 2px 8px; border-radius: 10px; background: #eef2f7; color: var(--muted); font-size: 11px; font-weight: 600; vertical-align: middle; }
 .pro.sponsored { border-style: dashed; background: #fff; }
+/* the best-matched broker and the call buttons (2026-12-14) */
+.pro.top { border: 2px solid var(--accent); background: #fff; box-shadow: 0 2px 10px rgba(0,0,0,.06); padding-top: 0; overflow: hidden; }
+.pro.top .bestmatch { margin: 0 -11px 6px; padding: 4px 11px; background: var(--accent); color: #fff; font-size: 12px; font-weight: 700; letter-spacing: .02em; }
+.pro-cta { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin: 6px 0 2px; }
+.pro-cta .button { text-decoration: none; }
 
 /* from the team repo (2026-12-14): a reason for a $0 value, what each comp does to the value, comp filters, comparing lots */
 .result .zero { max-width: 640px; }

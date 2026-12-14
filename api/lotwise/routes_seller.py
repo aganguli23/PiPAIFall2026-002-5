@@ -249,6 +249,7 @@ def broker_cards(s: dict, price: float | None) -> tuple[list[dict], dict | None]
     """(three brokers to call, one sponsored card or None). The order is engines/brokers.py: earned, never paid for. Each card says why this firm, with its most similar sale."""
     boro = PL.BORO_NAME.get(str(s.get("bbl") or "")[:1])
     web = BR.model()["websites"]
+    phones = BR.phones()
 
     def card(f: dict, sponsored: bool = False) -> dict:
         r = f["deal"]
@@ -256,7 +257,7 @@ def broker_cards(s: dict, price: float | None) -> tuple[list[dict], dict | None]
         here = _plural(f["near"], "site sale") + " on record within 3 miles of you" if f["near"] else _plural(f["in_boro"], "site sale") + f" on record in {'the Bronx' if boro == 'Bronx' else boro}" if f["in_boro"] else _plural(f["total"], "site sale") + " on record in NYC"
         why = [here] + ([f"{f['recent']} across the city since {date.today().year - 3}"] if f["recent"] else [])
         fact = [f"{f['km'] * 0.621:.1f} mi away"] + ([f"{float(r['buildable_sf']):,.0f} buildable SF"] if r["buildable_sf"] else []) + ([f"${float(r['price_per_bsf']):,.0f}/BSF"] if r["price_per_bsf"] else []) + [_month(r["announced"])]
-        return {"broker_firm": f["firm"], "website": web.get(f["firm"]), "why": ", ".join(why), "firm_deals_nearby": f["near"], "firm_deals": f["total"], "partner": bool(f.get("partner")), "sponsored": sponsored,
+        return {"broker_firm": f["firm"], "website": web.get(f["firm"]), "phone": phones.get(f["firm"]), "why": ", ".join(why), "firm_deals_nearby": f["near"], "firm_deals": f["total"], "partner": bool(f.get("partner")), "sponsored": sponsored,
                 "address": r["address"], "neighborhood": r["neighborhood"], "borough": r["borough"], "sale_price": float(r["sale_price"]), "price_per_bsf": float(r["price_per_bsf"]) if r["price_per_bsf"] else None,
                 "buildable_sf": float(r["buildable_sf"]) if r["buildable_sf"] else None, "announced": str(r["announced"]) if r["announced"] else None, "named_brokers": r["named_brokers"],
                 "firm_then": (r["raw"] or {}).get("firm_then"), "source_url": url, "source": r["source"], "distance_mi": round(f["km"] * 0.621, 2), "reason": ", ".join(fact)}
@@ -339,11 +340,14 @@ def professionals(vid: int, user: dict = Depends(auth.current_user)):
 
 class Click(BaseModel):
     firm: str
+    event: str = "website"   # website | call
 
 
 @router.post("/api/valuations/{vid}/broker-click")
 def broker_click(vid: int, body: Click, user: dict = Depends(auth.current_user)):
-    """The seller opened a recommended firm's website. Counted once per valuation and firm, and only for a firm this valuation showed."""
+    """The seller opened a recommended firm's website or tapped Call. Counted once per valuation, firm and event, and only for a firm this valuation showed."""
+    if body.event not in ("website", "call"):
+        raise HTTPException(400, "Unknown event")
     return {"ok": bool(db.run("""INSERT INTO broker_referrals (valuation_id, firm, event, slot, sponsored)
-                                 SELECT r.valuation_id, r.firm, 'website', r.slot, r.sponsored FROM broker_referrals r JOIN valuations v ON v.id = r.valuation_id
-                                 WHERE r.valuation_id = %s AND r.firm = %s AND r.event = 'shown' AND v.user_id = %s ON CONFLICT DO NOTHING RETURNING id""", (vid, body.firm, user["id"])))}
+                                 SELECT r.valuation_id, r.firm, %s, r.slot, r.sponsored FROM broker_referrals r JOIN valuations v ON v.id = r.valuation_id
+                                 WHERE r.valuation_id = %s AND r.firm = %s AND r.event = 'shown' AND v.user_id = %s ON CONFLICT DO NOTHING RETURNING id""", (body.event, vid, body.firm, user["id"])))}

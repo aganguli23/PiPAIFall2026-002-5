@@ -23,18 +23,30 @@ function Firm({ f }) {
   );
 }
 
-// One broker: why this firm, then its most similar sale as the proof.
+// One broker: why this firm, then its most similar sale as the proof, and a button to call it. The first earned pick is
+// marked as the best match for this site (2026-12-14).
 function Broker({ b, n, onOpen }) {
+  const top = n === 1 && !b.sponsored;
+  const tel = b.phone && `tel:${b.phone.replace(/[^\d+]/g, "")}`;
   return (
-    <li className={"pro" + (b.sponsored ? " sponsored" : "")}>
+    <li className={"pro" + (b.sponsored ? " sponsored" : "") + (top ? " top" : "")}>
+      {top && <div className="bestmatch">Best match for your site</div>}
       <div className="pro-head"><b>{n ? `${n}. ` : ""}{b.broker_firm}</b>
         {b.sponsored ? <span className="starttag">Sponsored</span> : b.partner && <span className="starttag">Lotwise partner</span>}</div>
+      {top && <div className="small"><b>Our top pick:</b> ranked first for your site on how close, how similar and how recent its site sales are.</div>}
       <div className="small">{b.why}.</div>
       <div className="muted small">Most like yours: {b.address}{b.neighborhood ? `, ${b.neighborhood}` : ""}, sold for {money(b.sale_price)}. {b.reason}.
         {b.named_brokers ? ` Brokers: ${b.named_brokers.split(/\s*;\s*/).slice(0, 3).join(", ")}.` : ""}
         {b.firm_then ? ` Sold as ${b.firm_then}, now part of ${b.broker_firm}.` : ""}</div>
+      <div className="pro-cta">
+        {tel ? <a className={(top ? "primary" : "secondary") + " button small"} href={tel} onClick={() => onOpen(b.broker_firm, "call")}
+          aria-label={`Call ${b.broker_firm} at ${b.phone}`}>Call {b.phone}</a>
+          : b.website && <a className={(top ? "primary" : "secondary") + " button small"} href={b.website} target="_blank" rel="noreferrer"
+            onClick={() => onOpen(b.broker_firm)}>Contact {b.broker_firm}</a>}
+        {top && tel && <span className="muted small">Ask for a free broker opinion of value.</span>}
+      </div>
       <div className="pro-links small">
-        {b.website && <a href={b.website} target="_blank" rel="noreferrer" onClick={() => onOpen(b.broker_firm)}>Website</a>}
+        {b.website && tel && <a href={b.website} target="_blank" rel="noreferrer" onClick={() => onOpen(b.broker_firm)}>Website</a>}
         <a href={b.source_url} target="_blank" rel="noreferrer">Source: {host(b.source_url)}</a>
       </div>
     </li>
@@ -49,7 +61,7 @@ export default function Professionals({ vid }) {
     api.get(`/valuations/${vid}/professionals`).then(setD).catch((x) => setErr(x.message || "Could not load recommendations."));
   }, [vid]);
 
-  const opened = (firm) => api.post(`/valuations/${vid}/broker-click`, { firm }).catch(() => {});
+  const opened = (firm, event = "website") => api.post(`/valuations/${vid}/broker-click`, { firm, event }).catch(() => {});
 
   return (
     <section className="card">
