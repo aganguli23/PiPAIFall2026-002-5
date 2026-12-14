@@ -7,7 +7,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import L from "leaflet";
 import { api, label, money, num } from "../api.js";
-import { dropImpact } from "../valuemath.js";
+import { atFar, dropImpact } from "../valuemath.js";
 import History from "./History.jsx";
 import Professionals from "./Professionals.jsx";
 
@@ -80,6 +80,38 @@ function Zero({ v, s, sibs }) {
         <span key={t.id}>{i ? " or " : ""}<Link to={`/results/${t.id}`}>{KIND[t.structure] || label(t.structure)} {fmtUnit(t.value, t.unit)}</Link></span>
       ))}.</p>}
     </div>
+  );
+}
+
+// What if the lot could be built bigger (a rezoning, a bonus) or was capped lower? Holds today's prices per SF (2026-12-14).
+function WhatIf({ sibs, s, rightsSf }) {
+  const far0 = Number(s.lotarea) && Number(s.bsf) ? Math.round((Number(s.bsf) / Number(s.lotarea)) * 100) / 100 : 0;   // so "today" is today's value
+  const [far, setFar] = useState(far0);
+  if (!far0 || !Number(s.lotarea)) return null;
+  const vals = atFar(sibs, s, far, rightsSf);
+  const lo = Math.max(0.5, Math.round(far0 * 5) / 10), hi = Math.round(far0 * 25) / 10;
+  return (
+    <section className="card whatif">
+      <h3>What if the zoning changed?</h3>
+      <label className="small">Max FAR <b>{num(far, 2)}</b>{Math.abs(far - far0) < 0.005 ? " (today)" : ` (today ${num(far0, 2)})`}: {num(Number(s.lotarea) * far)} buildable SF
+        <input type="range" min={lo} max={hi} step="0.1" value={far} onChange={(ev) => setFar(Number(ev.target.value))} aria-label="Max FAR" />
+      </label>
+      <div className="options">
+        {[...sibs].sort((a, b) => ORDER.indexOf(a.structure) - ORDER.indexOf(b.structure)).map((t) => {
+          const k = t.structure || t.engine, x = vals[k], was = Number(t.value) || 0;
+          return (
+            <div key={k} className="option">
+              <div className="otitle">{(OPTION[k] || [label(k)])[0]}</div>
+              <div className="ovalue">{x == null ? "–" : `${money(x)}${t.unit === "per_year" ? "/yr" : ""}`}</div>
+              {x != null && was > 0 && Math.abs(x - was) > 1 && <div className="muted small">{x > was ? "+" : ""}{money(x - was).replace("$-", "-$")} vs today</div>}
+            </div>
+          );
+        })}
+      </div>
+      {far !== far0 && <button className="link small" onClick={() => setFar(far0)}>Back to today&apos;s FAR</button>}
+      <p className="muted small">Keeps today&apos;s land $/BSF, ground rent $/BSF and air rights $/SF and changes only the SF. A real rezoning
+        can also move prices, so treat this as a first look.{rightsSf ? " Air rights stay at the SF you gave us." : ""}</p>
+    </section>
   );
 }
 
@@ -274,6 +306,7 @@ export default function Results() {
 
       <Panel id="overview" tab={tab}>
         {hasOptions && <Options sibs={v.siblings} vid={vid} asking={asking} where={s.label} />}
+        {isDev && <WhatIf key={vid} sibs={v.siblings?.length ? v.siblings : [v]} s={s} rightsSf={Number(v.inputs?.air_rights_sf) || 0} />}
         <section className="card result">
           <div className="value">{fmtUnit(v.value, unit)}</div>
           {isDev && !Number(v.value) ? <Zero v={v} s={s} sibs={v.siblings || NONE} /> : (

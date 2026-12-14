@@ -108,6 +108,23 @@ describe("Results tabs", () => {
   });
 });
 
+describe("What if the zoning changed", () => {
+  beforeEach(() => get.mockReset());
+
+  it("re-prices every option at the FAR on the slider", async () => {
+    open("/results/1", valuation({ structure: "fee", value: 800000, explanation: { unit: "total", steps: [] },
+      subject: { label: "12 Main St", lotarea: 2000, bsf: 8000, bldgarea: 3000 },
+      siblings: [{ id: 1, structure: "fee", value: 800000, unit: "total" }, { id: 2, structure: "air_rights", value: 250000, unit: "total" }] }));
+    const slider = await screen.findByRole("slider", { name: "Max FAR" });
+    expect(slider).toHaveValue("4");
+    const { fireEvent } = await import("@testing-library/react");
+    fireEvent.change(slider, { target: { value: "6" } });
+    expect(screen.getByText("$1,200,000")).toBeInTheDocument();
+    expect(screen.getByText("$450,000")).toBeInTheDocument();
+    expect(screen.getByText("+$400,000 vs today")).toBeInTheDocument();
+  });
+});
+
 describe("A $0 value", () => {
   beforeEach(() => get.mockReset());
 
