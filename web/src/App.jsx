@@ -5,6 +5,7 @@ import Auth from "./pages/Auth.jsx";
 import Home from "./pages/Home.jsx";
 import Intake from "./pages/Intake.jsx";
 import Results from "./pages/Results.jsx";
+import Compare from "./pages/Compare.jsx";
 import Admin from "./pages/Admin.jsx";
 
 const UserCtx = createContext(null);
@@ -38,6 +39,7 @@ export default function App() {
           <Route path="/" element={user ? <Home /> : <Auth />} />
           <Route path="/intake/:sid" element={user ? <Intake /> : <Navigate to="/" />} />
           <Route path="/results/:vid" element={user ? <Results /> : <Navigate to="/" />} />
+          <Route path="/compare" element={user ? <Compare /> : <Navigate to="/" />} />
           {/* sign-in is off for sellers (guest accounts); the team signs in here for Team admin */}
           <Route path="/signin" element={user && !user.guest ? <Navigate to="/" /> : <Auth />} />
           <Route path="/admin/*" element={user?.role === "admin" ? <Admin /> : <Navigate to="/" />} />

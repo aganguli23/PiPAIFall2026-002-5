@@ -10,6 +10,8 @@ export default function Home() {
   const nav = useNavigate();
   const ai = useUser()?.user?.features?.ai_chat;   // AI chat and voice are set aside for now: straight to the form
   const [drafts, setDrafts] = useState([]);
+  const [pick, setPick] = useState([]);   // lots ticked for Compare (their first valuation id)
+  const toggle = (id) => setPick((p) => (p.includes(id) ? p.filter((x) => x !== id) : [...p, id].slice(-4)));
   const [saved] = useState(() => new URLSearchParams(location.search).get("saved") === "1");
   useEffect(() => {
     api.get("/valuations").then(setRows).catch(() => {});
@@ -72,14 +74,20 @@ export default function Home() {
         </section>
       )}
       <section className="card">
-        <h3>My valuations</h3>
+        <div className="row-between">
+          <h3>My valuations</h3>
+          {groups.length > 1 && <button className="secondary small" disabled={pick.length < 2} onClick={() => nav(`/compare?ids=${pick.join(",")}`)}>
+            {pick.length < 2 ? "Tick 2 to 4 lots to compare" : `Compare ${pick.length} lots`}</button>}
+        </div>
         {rows.length === 0 ? <p className="muted">None yet. Enter a lot above: it takes a few seconds.</p> : (
           <div className="table-wrap">
             <table>
-              <thead><tr><th>Property</th><th>Land sale</th><th>Air rights</th><th>Ground rent</th><th>Income value</th><th>Date</th></tr></thead>
+              <thead><tr>{groups.length > 1 && <th aria-label="Compare"></th>}<th>Property</th><th>Land sale</th><th>Air rights</th><th>Ground rent</th><th>Income value</th><th>Date</th></tr></thead>
               <tbody>
                 {groups.map((g) => (
                   <tr key={g.key} className="rowlink" onClick={() => nav(`/results/${g.first}`)}>
+                    {groups.length > 1 && <td onClick={(e) => e.stopPropagation()}>
+                      <input type="checkbox" aria-label={`Compare ${g.label || "this lot"}`} checked={pick.includes(g.first)} onChange={() => toggle(g.first)} /></td>}
                     <td><Link to={`/results/${g.first}`} onClick={(e) => e.stopPropagation()}>{g.label || "–"}</Link></td>
                     {["fee", "air_rights", "ground_lease", "fundamental"].map((k) => (
                       <td key={k}>{g.by[k] ? (

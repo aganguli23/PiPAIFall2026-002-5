@@ -237,6 +237,8 @@ input.tiny { width: 80px; padding: 4px 6px; }
 .results td .up { color: #1e7b4a; font-weight: 600; }
 .results td .down { color: #b03a2e; font-weight: 600; }
 .whatif input[type=range] { display: block; width: 100%; max-width: 520px; margin: 8px 0 14px; }
+.compare-table th { text-align: left; vertical-align: top; }
+.compare-table a.best { font-weight: 800; }
 .results .filters { gap: 14px; align-items: center; margin: 10px 0 4px; flex-wrap: wrap; }
 .result .zero p { margin: 4px 0; }
 .conf { display: inline-block; margin-left: 8px; padding: 2px 9px; border-radius: 10px; font-size: 12px; font-weight: 600; }
