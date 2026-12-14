@@ -8,8 +8,7 @@
                   -> engine_base_ppbsf, implied_multiple = comp_metric_per_bsf / engine_base_ppbsf.
 3. structure_nta  Real comps only (synthetic are for training and tests). Per Manhattan and Brooklyn NTA and structure: fit-weighted
                   log-mean of implied multiples, a pull from adjacent NTAs (half weight) and the broker prior counted as
-                  prior_n comps (settings.structure_rules: air rights 3 around 0.50, ground lease 12 around 0.04, tuned by
-                  backtest). The Manhattan + Brooklyn level goes to structure_factors.
+                  the BYM2 priors (REG). The Manhattan + Brooklyn level goes to structure_factors.
 4. backtest       Leave-one-out on real comps with the live comp-anchored rule (engines.devsite.structure_per_unit).
 Every run writes a calibration_batches row with before/after so it can be reviewed and rolled back."""
 import math
@@ -197,6 +196,26 @@ def clean_land_ppbsf(r: dict, km: float = 1.5, n_min: int = 5) -> dict | None:
     return None
 
 
+def steady_land_ppbsf(r: dict, engine: float) -> tuple[float, dict]:
+    """Land value under an air rights deal: the median of three estimates, so one low or high set of comps cannot set the ratio
+    (2026-12-14). (1) the engine's 5 comps, (2) the 8 nearest development-site sales, (3) the 8 nearest with max FAR within 1/1.5 to
+    1.5x of the lot's. Nearest sales: same borough, other lots, 2.5 km, from 3 years before to 1 year after the deal, at least 4.
+    The engine alone ran low under the Manhattan deals (lots it valued lowest showed air rights above the land itself)."""
+    far = float(r.get("max_far") or 0)
+    d = r["deal_date"] if isinstance(r["deal_date"], date) else date.fromisoformat(str(r["deal_date"]))
+    rows = db.all("""SELECT price_per_bsf p, max_far, lat, lon FROM dev_site_sales
+                     WHERE usable_for_model AND NOT ppbsf_outlier AND lat IS NOT NULL AND borough_name = %s AND primary_bbl IS DISTINCT FROM %s
+                       AND sale_date >= %s::date - interval '3 years' AND sale_date < %s::date + interval '1 year'""",
+                  (BOROUGH.get(str(r["bbl"])[:1]), r["bbl"], d, d))
+    near = sorted(((devsite.haversine_m(float(r["lat"]), float(r["lon"]), x["lat"], x["lon"]), float(x["p"]), float(x["max_far"] or 0)) for x in rows))
+    near = [x for x in near if x[0] <= 2500]
+    est = {"engine": round(engine, 2)}
+    for name, xs in (("nearest", near), ("similar_far", [x for x in near if far and far / 1.5 <= x[2] <= far * 1.5])):
+        if len(xs) >= 4:
+            est[name] = round(statistics.median(x[1] for x in xs[:8]), 2)
+    return statistics.median(est.values()), est
+
+
 def _robust_z(xs: list[float]) -> list[float]:
     m = statistics.median(xs)
     mad = 1.4826 * statistics.median(abs(x - m) for x in xs) or 1e-9
@@ -211,6 +230,8 @@ def backfill_structure(who: str = "calibrate_v2", log=print) -> dict:
     (robust z over 3 on the ratio to land, or on the raw price per SF within structure and borough) are excluded: their
     implied multiple is cleared, so neither calibration nor live valuations use them."""
     rows = db.all("SELECT * FROM structure_comps WHERE lat IS NOT NULL AND comp_metric_value > 0 AND comp_metric_sf > 0")
+    from .property_lookup import warm_lots
+    warm_lots(r["bbl"] for r in rows)                # one batch, so the loop below never waits on the city lot by lot
     done, weak, fixed = 0, 0, 0
     out = []
     for r in rows:
@@ -223,7 +244,11 @@ def backfill_structure(who: str = "calibrate_v2", log=print) -> dict:
         det = {"base_quality": quality, "base_window_years": f["meta"]["window_years"], "base_comps": len(f["chosen"]),
                "base_source": "engine", "engine_fee_ppbsf": round(f["fee_ppbsf"], 2), "excluded": None}
         prior = params.PRIORS[r["structure"]]
-        if abs(math.log(implied / prior)) > WINSOR:
+        if r["structure"] == "air_rights":
+            land, det["land_estimates"] = steady_land_ppbsf(r, land)
+            implied = metric / land
+            det["base_source"] = "median_of_estimates"
+        elif abs(math.log(implied / prior)) > WINSOR:
             c = clean_land_ppbsf(r)
             if c:
                 det["clean_land"] = c
@@ -263,7 +288,12 @@ def backfill_structure(who: str = "calibrate_v2", log=print) -> dict:
 # ---------------------------------------------------------------- 3. structure multiples by NTA
 # Benchmarks, NOT caps (final): where air rights and ground lease multiples should land if the shrunk shifts are sane.
 # Calibration reports how many multiples fall inside them; nothing is clipped to them.
-BENCHMARKS = {"air_rights": (0.20, 0.75), "ground_lease": (0.02, 0.10)}
+BENCHMARKS = {"air_rights": (0.20, 0.75), "ground_lease": (0.30, 1.00)}
+
+
+# BYM2 priors per structure, chosen by repeated 10-fold cross-validation (models/structure_regularization.py, 2026-12-14)
+REG = {"air_rights": {"beta_sd": 0.02, "pc_sigma_u": 0.10, "b0_sd": 0.05}, "ground_lease": {"beta_sd": 0.02, "pc_sigma_u": 0.10, "b0_sd": 0.05}}
+ZCLIP = 2.5             # lot features count at most this many sds from the typical deal (same in params.apply_structure_lot)
 
 
 def structure_lot_x(r: dict) -> list:
@@ -273,12 +303,12 @@ def structure_lot_x(r: dict) -> list:
 
 def structure_multiples_from(rows: list[dict], structure: str, prior_n: float | None = None,
                              neighbor_w: float | None = None) -> tuple[dict, float]:
-    """Air rights / ground lease multiples: the broker default (air rights 50% of land $/BSF, ground lease year-1 rent 4%
-    of land value) shifted by the real deals, as a BYM2 model with lot features (lotwise.bym2):
+    """Air rights / ground lease multiples: the broker default (air rights 50% of land $/BSF, ground lease total
+    value 60% of land value) shifted by the real deals, as a BYM2 model with lot features (lotwise.bym2):
         log(implied / default) = b0 + x . beta + u_nta + e,   e weighted by each deal's fit_weight
-    b0 (the overall shift) has a tight prior around 0 (sd 0.15), beta a ridge prior (sd 0.1), and the NTA effect u a PC
-    prior with P(sigma_u > 0.25) = 0.01, so multiples move only as far as the deals support. Neighbors share through the
-    spatial part of u. Nothing is clipped: BENCHMARKS (AR 20-75%, GL 2-10%) are only reported. Returns ({nta: {...}}, level) with
+    b0 (the overall shift) has a tight prior around 0, beta a ridge prior and the NTA effect u a PC prior on its size (REG,
+    chosen by cross-validation), so multiples move only as far as the deals support. Neighbors share through the
+    spatial part of u. Nothing is clipped: BENCHMARKS (AR 20-75%, GL 30-100%) are only reported. Returns ({nta: {...}}, level) with
     res['_lot_model'] for the lot part. prior_n / neighbor_w are unused (kept for old callers)."""
     from . import bym2
     prior = params.PRIORS[structure]
@@ -293,11 +323,10 @@ def structure_multiples_from(rows: list[dict], structure: str, prior_n: float | 
     mean = np.nan_to_num(np.nanmean(Xr, 0))
     sd = np.nanstd(Xr, 0)
     sd[~(sd > 0)] = 1.0
-    Z = np.where(np.isnan(Xr), 0.0, (Xr - mean) / sd)
+    Z = np.clip(np.where(np.isnan(Xr), 0.0, (Xr - mean) / sd), -ZCLIP, ZCLIP)
     y = np.array([_clip(math.log(float(r["implied_multiple"]) / prior)) for r in rows])
     w = np.array([float(r["fit_weight"]) for r in rows])
-    f = bym2.fit(y, Z, np.array([ix[r["nta_code"]] for r in rows]), len(codes), edges, beta_sd=0.1, b0_sd=0.15,
-                 pc_sigma_u=0.25, w=w)
+    f = bym2.fit(y, Z, np.array([ix[r["nta_code"]] for r in rows]), len(codes), edges, w=w, **REG[structure])
     n_by, w_by = defaultdict(int), defaultdict(float)
     for r in rows:
         n_by[r["nta_code"]] += 1
@@ -310,12 +339,12 @@ def structure_multiples_from(rows: list[dict], structure: str, prior_n: float | 
     return res, prior * math.exp(f["b0"])
 
 
-RANGE_REF = {"air_rights": (0.20, 0.75), "ground_lease": (0.02, 0.10)}   # the user's expected ranges for the multiples
+RANGE_REF = {"air_rights": (0.20, 0.75), "ground_lease": (0.30, 1.00)}   # the user's expected ranges for the multiples
 
 
 def multiple_ranges(res: dict, rows: list[dict], lm: dict | None, structure: str) -> dict:
     """Spread of the fitted multiples: the NTA (area) multiples, and the full multiples (area x lot part) on the deal lots,
-    with the share inside RANGE_REF (AR 20-75%, GL 2-10%)."""
+    with the share inside RANGE_REF (AR 20-75%, GL 30-100%)."""
     lo, hi = RANGE_REF[structure]
 
     def stats_(v):
@@ -372,7 +401,7 @@ def calibrate_structures(who: str = "calibrate_v2", log=print, exclude_ids=()) -
 # ---------------------------------------------------------------- backtest (leave one out, real comps)
 def backtest_structures(log=print) -> dict:
     """Value each real comp as of its deal date without itself: multiple from the other comps + sway from the others
-    nearby. Compare predicted metric ($/rights SF or rent/BSF) with actual. Baselines: prior only, MN+BK level only."""
+    nearby. Compare predicted metric ($/rights SF or lease value/BSF) with actual. Baselines: prior only, MN+BK level only."""
     out = {}
     for s in ("air_rights", "ground_lease"):
         rows = db.all("""SELECT * FROM structure_comps WHERE structure = %s AND NOT is_synthetic AND verified AND fit_weight > 0

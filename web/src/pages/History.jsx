@@ -1,11 +1,11 @@
-// "How this site's value has moved": the model's value of this lot every quarter since Q1 2019, each quarter using only the
+// "How this site's value has moved": the model's value of this lot every quarter since the multiples have two years of real deals behind them (Q1 2018), each quarter using only the
 // sales and deals recorded before it. One line (the value) over a light band (the likely range), a crosshair tooltip, the
 // seller's own asking price as a dashed reference line, three headline changes, and a table view.
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api, money } from "../api.js";
 
 const W = 760, H = 260, PAD = { l: 64, r: 16, t: 14, b: 30 };
-const short = (v) => (v >= 1e6 ? `$${(v / 1e6).toFixed(v >= 1e7 ? 0 : 1)}M` : v >= 1e3 ? `$${Math.round(v / 1e3)}K` : `$${Math.round(v)}`);
+const short = (v) => (v >= 1e6 ? `$${(v / 1e6).toFixed(v >= 1e7 ? 0 : 1)}M` : v >= 1e4 ? `$${Math.round(v / 1e3)}K` : `$${Math.round(v).toLocaleString()}`);
 const pct = (a, b) => (a && b ? Math.round((a / b - 1) * 100) : null);
 const signed = (p) => (p == null ? "–" : `${p > 0 ? "+" : ""}${p}%`);
 
@@ -15,7 +15,8 @@ function ticks(max) {
   return Array.from({ length: Math.floor(max / s) + 1 }, (_, i) => i * s);
 }
 
-export default function History({ vid, structure, unit, asking }) {
+export default function History({ vid, structure, unit, asking: askTotal, askingLand }) {
+  const [land, setLand] = useState(true);             // land $/BSF first, the deal's own total on request
   const [d, setD] = useState(null);
   const [err, setErr] = useState("");
   const [hover, setHover] = useState(null);
@@ -27,18 +28,23 @@ export default function History({ vid, structure, unit, asking }) {
     api.get(`/valuations/${vid}/history`).then(setD).catch((x) => setErr(x.message || "Could not load the history."));
   }, [vid]);
 
-  const pts = useMemo(() => (d?.rows || []).map((r) => ({ q: r.quarter, ...(r[structure] || {}) })).filter((p) => p.value != null), [d, structure]);
+  const pts = useMemo(() => (d?.rows || []).map((r) => {
+    if (!land) return { q: r.quarter, ...(r[structure] || {}) };
+    const f = r.fee || {};
+    return { q: r.quarter, ...f, value: f.ppbsf, low: f.ppbsf_low, high: f.ppbsf_high };
+  }).filter((p) => p.value != null), [d, structure, land]);
+  const asking = land ? askingLand : askTotal;
   if (err) return <section className="card"><h3>How this site's value has moved</h3><p className="muted small">{err}</p></section>;
-  if (!d) return <section className="card"><h3>How this site's value has moved</h3><p className="muted small">Re-valuing this lot every quarter since 2019…</p></section>;
+  if (!d) return <section className="card"><h3>How this site's value has moved</h3><p className="muted small">Re-valuing this lot every quarter…</p></section>;
   if (!pts.length || pts.every((p) => !p.value)) return (   // it has its own tab now, so say why it is empty
     <section className="card"><h3>How this site's value has moved</h3>
-      <p className="muted small">{structure === "air_rights" && pts.length
+      <p className="muted small">{!land && structure === "air_rights" && pts.length
         ? "The lot has no unused buildable SF to sell, so there is no air rights value to chart."
         : "We could not value this lot in past quarters, so there is no history to chart."}</p>
     </section>
   );
 
-  const per = unit === "per_year" ? "/yr" : "";
+  const per = land ? "/BSF" : (d.unit || unit) === "per_year" ? "/yr" : "";
   const top = Math.max(...pts.map((p) => p.high || p.value), asking || 0) * 1.05;
   const yt = ticks(top);
   const ymax = yt[yt.length - 1] >= top ? yt[yt.length - 1] : top;
@@ -63,10 +69,11 @@ export default function History({ vid, structure, unit, asking }) {
   return (
     <section className="card">
       <div className="row-between">
-        <h3>How this site's value has moved</h3>
+        <h3>{land ? "How your land value per buildable SF has moved" : "How this site's value has moved"}</h3>
+        <button className="link small" onClick={() => setLand(!land)}>{land ? "Show total value" : "Show $ per buildable SF"}</button>
         <button className="link small" onClick={() => setTable(!table)}>{table ? "Show chart" : "Show table"}</button>
       </div>
-      <p className="muted small">What our model would have said this lot was worth at the end of every quarter since 2019,
+      <p className="muted small">What our model would have said {land ? "a buildable SF here" : "this lot"} was worth at the end of every quarter since {first.q},
         using only the sales recorded before that date. It shows whether now is a strong or weak moment to sell.</p>
       <div className="hist-stats">
         <div>Today<b>{money(now.value)}{per}</b></div>
@@ -79,7 +86,7 @@ export default function History({ vid, structure, unit, asking }) {
           <thead><tr><th>Quarter</th><th>Value</th><th>Likely range</th><th>Land $/BSF</th><th>Comps</th></tr></thead>
           <tbody>{pts.slice().reverse().map((p) => (
             <tr key={p.q}><td>{p.q}</td><td>{money(p.value)}{per}</td><td>{money(p.low)} to {money(p.high)}</td><td>{money(p.ppbsf)}</td>
-              <td>{p.comps}{p.window_years > 2 ? ` (${p.window_years} yrs back)` : ""}</td></tr>))}</tbody>
+              <td>{p.comps}{p.window_years > 4 ? ` (${p.window_years} yrs back)` : ""}</td></tr>))}</tbody>
         </table></div>
       ) : (
         <div className="hist-wrap">
@@ -108,7 +115,7 @@ export default function History({ vid, structure, unit, asking }) {
             <div className="tip" style={{ left: `${(x(hover) / W) * 100}%` }}>
               <b>{h.q}</b><div>{money(h.value)}{per}</div>
               <div className="muted small">range {short(h.low)} to {short(h.high)}</div>
-              <div className="muted small">{money(h.ppbsf)}/BSF land, {h.comps} comps</div>
+              <div className="muted small">{land ? "" : `${money(h.ppbsf)}/BSF land, `}{h.comps} comps</div>
             </div>
           )}
           <div className="muted small">Move over or tap the chart to inspect a quarter. Line: value. Shaded: likely range.{asking ? " Dashed: your asking price." : ""}</div>

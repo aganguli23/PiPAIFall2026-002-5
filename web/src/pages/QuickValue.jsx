@@ -6,7 +6,7 @@ import { api } from "../api.js";
 
 const ASK = [
   ["fee", "Land sale price", "$"],
-  ["ground_lease", "Ground rent, year 1", "$ / yr"],
+  ["ground_lease", "Ground lease, total value", "$"],
   ["air_rights", "Air rights price", "$"],
 ];
 const digits = (s) => String(s || "").replace(/[^\d]/g, "");
@@ -52,8 +52,8 @@ export default function QuickValue() {
   return (
     <section className="card start">
       <h2>What is your site worth?</h2>
-      <p>Enter the lot. We value it three ways at once: selling the land, ground leasing it, and selling its unused air rights,
-        each from real nearby deals. Add your asking prices to see whether they are in line with the market.</p>
+      <p>Enter the lot. We work out what your land is worth per buildable SF from real nearby sales, then what that means
+        for selling the land, ground leasing it, or selling its unused air rights. Add your asking prices to see whether they are in line with the market.</p>
       <form onSubmit={go}>
         <div className="tabs">
           <button type="button" className={mode === "address" ? "on" : ""} onClick={() => { setMode("address"); setText(""); }}>Address</button>

@@ -75,6 +75,6 @@ sudo mkdir -p /etc/nginx/e2-locations && sudo install -m 644 $D/nginx-lotwise.co
 sudo chmod o+x /opt/lotwise
 sudo nginx -t 2>&1 | tail -1 && sudo systemctl reload nginx
 sudo systemctl daemon-reload && sudo systemctl enable --now lotwise-api >/dev/null 2>&1 && sudo systemctl restart lotwise-api
-sleep 4; curl -s http://127.0.0.1:8810/api/health; echo
+for k in $(seq 20); do sleep 3; curl -sf -m 3 http://127.0.0.1:8810/api/health && break; done || true; echo
 sudo rm -rf $D'
 echo "== deployed $STAGE"

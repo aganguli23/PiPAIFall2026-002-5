@@ -31,6 +31,6 @@ sudo -u postgres psql -q -d lotwise -c "TRUNCATE $(paste -sd, $D/tables.txt) CAS
 sudo -u postgres pg_restore --data-only --disable-triggers --no-owner -d lotwise $D/mvp_data.dump
 sudo -u postgres psql -q -d lotwise -c "GRANT ALL ON ALL TABLES IN SCHEMA public TO lotwise; GRANT ALL ON ALL SEQUENCES IN SCHEMA public TO lotwise;"
 sudo systemctl restart lotwise-api
-sleep 6; curl -s -m 5 http://127.0.0.1:8810/api/health; echo
+for k in $(seq 20); do sleep 3; curl -sf -m 3 http://127.0.0.1:8810/api/health && break; done || true; echo
 sudo rm -rf $D'
 echo "== migrated (VM backup of the previous database kept in /var/backups/lotwise)"

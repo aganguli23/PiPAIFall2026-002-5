@@ -39,7 +39,7 @@ function Overview() {
       <div className="facts">{Object.entries(s).map(([k, v]) => <div key={k}>{label(k)}<b>{num(v)}</b></div>)}</div>
       <h4>Your next steps</h4>
       <ol>
-        <li>Train the comp picker on the Mac (<code>models/train_comp_ranker.py</code>, see <code>models/README.md</code>), then redeploy.</li>
+        <li>Retrain the land value model on the Mac (<code>models/refine/</code>, see <code>README.md</code>), then redeploy.</li>
         <li>Review the ground-lease and air-rights queues (mark yes/no, enter price and SF from the document) and add traded.co / The Real Deal deals under Press deals.</li>
         <li>Reverse-value each verified deal in the Calibration workbench (fee, ground lease, air rights) and run the batch on sold development sites.</li>
         <li>Review the air rights and ground lease multiples (Structure multiples tab); promote verified deals to structure comps.</li>
@@ -221,8 +221,8 @@ function Multiples() {
     <section className="card">
       <h3>Air rights and ground lease multiples by NTA</h3>
       <p className="muted small">The conversion from land value to each structure: air rights price per SF as a share of land $/BSF
-        (default 50%), and year-1 ground rent as a share of land value (default 4%). Shifted from the defaults by the real deals
-        in and near each NTA, fitted with a BYM2 model with lot features; each lot's size, density and transit adjust it further. Not capped: air rights 20-75% and ground lease 2-10% are benchmarks for the fit. Land $/BSF
+        (default 50%), and the total value of a ground lease as a share of land value (default 60%). Shifted from the defaults by the real deals
+        in and near each NTA, fitted with a BYM2 model with lot features; each lot's size, density and transit adjust it further. Hard caps: air rights 75% of land $/BSF, ground leases 100%. Land $/BSF
         itself has no multiple: it is the comps' weighted average.</p>
       <input placeholder="Filter neighborhoods…" value={filter} onChange={(e) => setFilter(e.target.value)} />
       <table>
@@ -268,7 +268,7 @@ function Structure() {
           <button className={"chip" + (syn ? " on" : "")} onClick={() => setSyn(true)}>Synthetic (training only)</button>
         </div>
         <div className="table-wrap"><table>
-          <thead><tr><th>Structure</th><th>Address</th><th>NTA</th><th>Date</th><th>Price / yr-1 rent</th><th>SF</th><th>$/SF</th><th>Fee $/BSF then</th><th>Implied multiple</th><th>Fit weight</th><th>Notes</th></tr></thead>
+          <thead><tr><th>Structure</th><th>Address</th><th>NTA</th><th>Date</th><th>Price / lease total</th><th>SF</th><th>$/SF</th><th>Fee $/BSF then</th><th>Implied multiple</th><th>Fit weight</th><th>Notes</th></tr></thead>
           <tbody>{comps.map((c) => <tr key={c.id}><td>{label(c.structure)}</td><td>{c.address || c.bbl}</td><td>{c.nta_code}</td><td>{c.deal_date}</td>
             <td>{money(c.comp_metric_value ?? c.price)}</td><td>{num(c.comp_metric_sf ?? c.sf)}</td>
             <td>{c.comp_metric_value && c.comp_metric_sf ? money(c.comp_metric_value / c.comp_metric_sf) : money(c.price_per_sf)}</td>
@@ -286,15 +286,27 @@ function Partners() {
   const [q, setQ] = useState("");
   const [offset, setOffset] = useState(0);
   const [hand, setHand] = useState([]);
+  const [brokers, setBrokers] = useState([]);
   const load = () => {
     api.get(`/admin/partners?limit=50&offset=${offset}${type ? "&partner_type=" + type : ""}${q ? "&q=" + encodeURIComponent(q) : ""}`).then(setData);
     api.get("/admin/handoffs").then(setHand);
+    api.get("/admin/broker-referrals").then(setBrokers);
   };
   // eslint-disable-next-line react-hooks/exhaustive-deps -- the search box (q) runs only when Search is pressed
   useEffect(() => { load(); }, [type, offset]);
   const types = ["listing_broker", "appraiser", "valuation_firm", "attorney", "surveyor", "photographer", "expediter", "zoning_consultant"];
   return (
     <>
+      <section className="card">
+        <h3>Broker referrals</h3>
+        <p className="muted small">What sellers saw on "Who to call" and which firm sites they opened, once per valuation. Being a partner never changes a firm's earned
+          rank. A partner ranked 4 to 8 for a site gets one extra card there, marked Sponsored.</p>
+        <div className="picker table-wrap"><table>
+          <thead><tr><th>Firm</th><th>Site sales on record</th><th>Shown</th><th>Opened</th><th>Partner</th></tr></thead>
+          <tbody>{brokers.map((b) => <tr key={b.firm}><td>{b.firm}</td><td>{num(b.deals)}</td><td>{num(b.shown)}</td><td>{num(b.clicks)}</td>
+            <td><input type="checkbox" aria-label={`${b.firm} is a partner`} checked={b.partner} onChange={async (e) => { await api.put("/admin/broker-partners", { firm: b.firm, active: e.target.checked }); load(); }} /></td></tr>)}</tbody>
+        </table></div>
+      </section>
       <section className="card">
         <h3>Referral partners ({num(data.total)})</h3>
         <p className="muted small">{data.counts.map((c) => `${label(c.partner_type)} · ${c.source}: ${num(c.n)}`).join("  |  ")}</p>
@@ -397,7 +409,7 @@ function Quality() {
           <div>Outliers removed<b>{num(q.universe?.outliers)}</b></div><div>From<b>{q.universe?.first}</b></div><div>To<b>{q.universe?.last}</b></div></div>
       </section>
       <section className="card">
-        <h3>Fee comp picker</h3>
+        <h3>Earlier comp picker (replaced by the land value model)</h3>
         <p>Live: <b>{ranker?.version}</b> ({ranker?.kind})</p>
         <p className="muted small">Held-out sales {rm.test_period?.join(" to ")} (n = {num(rm.test)}). Median error of the 5-comp value, lower is better.</p>
         <table><tbody>
@@ -411,7 +423,7 @@ function Quality() {
       </section>
       <section className="card">
         <h3>Structure valuations (leave-one-out on real deals)</h3>
-        <table><thead><tr><th>Structure</th><th>Deals</th><th>Model</th><th>0.50 / 0.04 prior only</th><th>MN+BK level only</th><th>Within 25%</th></tr></thead>
+        <table><thead><tr><th>Structure</th><th>Deals</th><th>Model</th><th>0.50 / 0.60 default only</th><th>MN+BK level only</th><th>Within 25%</th></tr></thead>
           <tbody>{["air_rights", "ground_lease"].map((k) => bt[k] && (
             <tr key={k}><td>{label(k)}</td><td>{bt[k].n}</td><td><b>{num(bt[k].median_abs_log_error, 3)}</b></td><td>{num(bt[k].prior_only, 3)}</td>
               <td>{num(bt[k].level_only, 3)}</td><td>{bt[k].within_25pct != null ? Math.round(bt[k].within_25pct * 100) + "%" : "–"}</td></tr>))}</tbody></table>

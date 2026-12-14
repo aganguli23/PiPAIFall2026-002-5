@@ -1,6 +1,6 @@
 """v2 seller endpoints: v1's /api/value contract, the one-step valuation and the quarterly history.
 
-    PYTHONPATH=api python -m pytest -q tests/test_seller_v2.py      (endpoint tests need the local lotwise DB)"""
+  cd lotwise/final/api && .venv/bin/python -m pytest -q ../tests/test_seller_v2.py      (needs the local lotwise DB)"""
 from datetime import date
 
 import pytest
@@ -30,10 +30,55 @@ def test_verdict_band():
 
 
 def test_quarter_ends():
-    q = quarter_ends(date(2026, 12, 10))
-    assert q[0] == ("Q1 2019", date(2019, 3, 31))
+    q = quarter_ends(date(2026, 12, 10), date(2018, 2, 23))
+    assert q[0] == ("Q1 2018", date(2018, 3, 31))
     assert q[-1] == ("Q4 2026", date(2026, 12, 10))
-    assert len(q) == 32
+    assert len(q) == 36
+
+
+def test_structure_limits(c):
+    from lotwise.engines import devsite, params
+    assert params.limit_share(3.0, "air_rights") == params.limit_share(0.9, "air_rights") == 0.75       # hard cap
+    assert abs(params.limit_share(0.5, "air_rights") - 0.5) < 1e-9                                      # the default is untouched
+    assert 0.23 <= params.limit_share(0.0001, "ground_lease") < params.limit_share(5.0, "ground_lease") == 1.0      # never worth more than the land
+    deal = [{"comp_metric_value": 900.0, "comp_metric_sf": 1.0, "fit_weight": 1.0}]                     # one deal at 3x the land value
+    assert devsite.structure_per_unit("air_rights", 300.0, 0.6, deal)["per_unit"] <= 0.75 * 300 + 1e-6
+
+
+def test_land_value_is_the_weighted_average_of_adjusted_comps(c):
+    import math
+    from lotwise import db
+    from lotwise import property_lookup as PL
+    from lotwise.engines import devsite, land
+    s = PL.resolve_subject(None, bbl="1006990014")
+    o = devsite.fee_ppbsf(s, exclude_bbl=s["bbl"])
+    assert 4 <= len(o["chosen"]) <= 8
+    assert abs(math.log(o["fee_ppbsf"]) - sum(k["weight"] * math.log(k["normalized_ppbsf"]) for k in o["chosen"])) < 1e-6      # comps only
+    assert min(k["normalized_ppbsf"] for k in o["chosen"]) <= o["fee_ppbsf"] <= max(k["normalized_ppbsf"] for k in o["chosen"])
+    copies = land.model()["models"]
+    assert [m["window"] for m in copies] == [3.5, 10.5]
+    assert all(k["factors"]["dist_km"] <= 5 and k["factors"]["years_before"] <= 5 for k in o["chosen"])  # the only fixed limits
+    assert all(w >= 0 for m in copies for a in m["weights"] for w in a) and all(0 < x < 1 for m in copies for x in m["share"])           # a bigger gap never helps, comps move part of the way
+    rows = land.pool(s, date.today(), s["bbl"])
+    land.score(s, land.site(s, date.today()), rows, date.today())
+    top = land.choose(rows)
+    assert 4 <= len(top) <= 8 and all(0 <= k["evidence"] <= 100 for k in top)
+    plain, odd = dict(o["chosen"][0]), dict(o["chosen"][0])
+    plain["price_per_bsf"], odd["price_per_bsf"] = math.exp(plain["l_fund"]), math.exp(plain["l_fund"] + 1.5)
+    for k in (plain, odd):
+        k["added_by_user"] = True
+    for m in copies:
+        plain[m["fund"]] = odd[m["fund"]] = plain["l_fund"]
+    land.score(s, land.site(s, date.today()), [plain, odd], date.today())
+    assert plain["score"] > odd["score"] and plain["evidence"] > odd["evidence"]                                                 # an oddly priced sale is weaker evidence
+    assert 0.15 <= o["half_width"] <= 0.9
+    assert all(k["bldgclass_at_sale"][:1] not in ("A", "B") for k in o["chosen"])                        # no 1 or 2 family homes
+    assert o["chosen"][0]["score"] >= o["chosen"][-1]["score"] and abs(sum(k["weight"] for k in o["chosen"]) - 1) < 1e-6
+    assert db.one("SELECT count(*) n FROM dev_site_sales WHERE usable_for_model AND bldgclass_at_sale ~ '^[AB]'")["n"] == 0
+    old = {k: v for k, v in s.items() if k not in ("facts", "pluto")}                                    # a subject saved before facts existed
+    assert abs(devsite.fee_ppbsf(old, exclude_bbl=s["bbl"])["fee_ppbsf"] / o["fee_ppbsf"] - 1) < 0.02
+    past = devsite.fee_ppbsf(s, as_of="2020-06-30", exclude_bbl=s["bbl"])
+    assert all(str(k["sale_date"]) < "2020-06-30" and str(k["first_permit_date"]) < "2020-06-30" for k in past["chosen"])
 
 
 def test_value_keeps_v1_contract(c):
@@ -43,6 +88,8 @@ def test_value_keeps_v1_contract(c):
     assert V1_TOP <= set(d)
     assert V1_FEE <= set(d["result"]["fee"])
     assert all(V1_COMP <= set(x) for x in d["result"]["fee"]["comps"])
+    gl, fee = d["result"]["ground_lease"], d["result"]["fee"]
+    assert 0.3 < gl["value"] / fee["value"] <= 1.0 and 0 < gl["first_year_rent"] < 0.06 * gl["value"]      # a total, with a rent only as an example
     for k in ("ground_lease", "air_rights"):
         assert V1_STRUCT <= set(d["result"][k])
     assert d["result"]["fee"]["verdict"]["label"] in ("Above market", "In line with market", "Below market")
@@ -54,7 +101,8 @@ def test_quick_and_history(c):
     q = c.post("/lotwise/api/valuations/quick", json={"bbl": "3005550005", "asking": {"fee": 12000000}})
     assert q.status_code == 200 and len(q.json()["valuation_ids"]) == 3
     h = c.get(f"/lotwise/api/valuations/{q.json()['valuation_ids'][0]}/history").json()
-    assert h["rows"][0]["quarter"] == "Q1 2019" and h["rows"][0]["fee"]["value"] > 0
+    assert h["rows"][0]["quarter"] == "Q1 2014" and h["rows"][0]["fee"]["value"] > 0 and "ground_lease" not in h["rows"][0]
+    assert next(r for r in h["rows"] if "ground_lease" in r)["quarter"] == "Q1 2018" and h["rows"][-1]["fee"]["value"] == next(v["value"] for v in [c.get(f"/lotwise/api/valuations/{q.json()['valuation_ids'][0]}").json()])
 
 
 def test_professionals(c):
@@ -64,3 +112,36 @@ def test_professionals(c):
     assert len(p["brokers"]) == 3 and all(b["broker_firm"] and b["source_url"].startswith("http") for b in p["brokers"])
     assert len(p["appraisers"]) == 3 and len(p["environmental"]) == 3
     assert p["env_signals"]
+
+
+def test_brokers_are_earned_and_partners_marked(c):
+    from lotwise import db, routes_seller as RS
+    from lotwise.engines import brokers as BR
+    lots = [RS.subject_for(None, b) for b in ("1006990014", "3005550005", "2023160001", "4004300001", "3032590001")]
+    lists = []
+    for s in lots:
+        top, paid = RS.broker_cards(s, 10e6)
+        assert len(top) == 3 and len({b["broker_firm"] for b in top}) == 3 and paid is None                # three firms, nobody sponsored while there are no partners
+        assert all(b["why"] and b["source_url"].startswith("http") for b in top)
+        lists.append(tuple(b["broker_firm"] for b in top))
+    assert len(set(lists)) >= 4                                                                          # the list follows the site
+    s = lots[0]
+    order = [f["firm"] for f in BR.rank(s["lat"], s["lon"], "Manhattan", 10e6, BR.deals(date.today(), s["bbl"]))]
+    old = BR.partners
+    try:
+        BR.partners = lambda: {order[4]: {}, order[-1]: {}}
+        top, paid = RS.broker_cards(s, 10e6)
+        assert [b["broker_firm"] for b in top] == order[:3] and paid["broker_firm"] == order[4] and paid["sponsored"]      # paying adds a marked card and moves nobody
+        BR.partners = lambda: {order[-1]: {}}
+        assert RS.broker_cards(s, 10e6)[1] is None                                                        # a firm that does not fit the site is not shown, paid or not
+    finally:
+        BR.partners = old
+
+
+def test_other_firms_vary_by_lot_and_stay_put(c):
+    from lotwise.routes_seller import _rank_firms
+    for kind, needs, least in (("appraiser", ["ground_lease", "development_site", "land"], 5), ("environmental", ["phase_1", "phase_2", "oer_e_designation"], 5)):
+        seen = [tuple(f["firm"] for f in _rank_firms(kind, needs, {"bbl": f"30{k:08d}"})) for k in range(40)]
+        assert seen[0] == tuple(f["firm"] for f in _rank_firms(kind, needs, {"bbl": "3000000000"}))
+        assert len({f for t in seen for f in t}) >= least and len(set(seen)) > 10
+        assert all(len(f["matches"]) >= len(needs) - 1 for f in _rank_firms(kind, needs, {"bbl": "3000000007"}))

@@ -178,13 +178,13 @@ def pcs(p: dict) -> list[float] | None:
     if not m or not p:
         return None
     prof = profile(p)
-    logs = set(m["log_columns"])
+    logs, lim = set(m["log_columns"]), float(m.get("clip") or 1e9)
     z = []
     for c, mu, sd in zip(m["columns"], m["mean"], m["std"]):
         x = float(prof.get(c, 0.0))
         if c in logs:
             x = math.log1p(max(x, 0.0))
-        z.append((x - mu) / sd)
+        z.append(max(-lim, min(lim, (x - mu) / sd)))
     return [sum(a * b for a, b in zip(row, z)) for row in m["components"]]
 
 

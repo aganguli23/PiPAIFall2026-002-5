@@ -45,7 +45,7 @@ def mine(user: dict = Depends(auth.current_user)):
     """One row per property (intake): the latest value for each structure."""
     rows = db.all("""SELECT DISTINCT ON (coalesce(intake_session_id, -id), coalesce(structure, engine))
                             id, intake_session_id, engine, structure, value, value_low, value_high, created_at,
-                            subject->>'label' AS label, explanation->>'unit' unit
+                            subject->>'label' AS label, explanation->>'unit' unit, explanation->>'fee_ppbsf' fee_ppbsf
                      FROM valuations WHERE user_id = %s
                      ORDER BY coalesce(intake_session_id, -id), coalesce(structure, engine), id DESC""", (user["id"],))
     return sorted(rows, key=lambda r: r["id"], reverse=True)[:150]
@@ -58,13 +58,12 @@ def get(vid: int, user: dict = Depends(auth.current_user)):
 
 
 def _history_points(v: dict) -> list[dict] | None:
-    """This structure's value every quarter since 2019 for the PDF chart (the Value history tab's numbers, cached there)."""
+    """Land $/BSF every quarter for the PDF chart (the Value history tab's numbers, cached there)."""
     if v["engine"] != "devsite":
         return None
     try:
         from .routes_seller import history_rows
-        k = v["structure"] or "fee"
-        return [{"quarter": r["quarter"], **r[k]} for r in history_rows(v) if r.get(k)]
+        return [{"quarter": r["quarter"], "value": r["fee"]["ppbsf"], "low": r["fee"].get("ppbsf_low"), "high": r["fee"].get("ppbsf_high")} for r in history_rows(v)[1] if r.get("fee")]
     except Exception:   # the chart is extra: never fail the report over it
         return None
 

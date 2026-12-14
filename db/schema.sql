@@ -256,6 +256,7 @@ CREATE TABLE IF NOT EXISTS valuation_comps (
   included         boolean NOT NULL DEFAULT true,
   PRIMARY KEY (valuation_id, sale_id)
 );
+ALTER TABLE valuation_comps ADD COLUMN IF NOT EXISTS evidence int;       -- 0 to 100, the validation model's score for this sale
 CREATE TABLE IF NOT EXISTS comp_overrides (
   id           serial PRIMARY KEY,
   valuation_id int NOT NULL REFERENCES valuations(id) ON DELETE CASCADE,
@@ -458,6 +459,27 @@ CREATE TABLE IF NOT EXISTS professionals (
   updated_at    timestamptz NOT NULL DEFAULT now(),
   UNIQUE (kind, firm)
 );
+-- ---------- broker referrals (2026-12-14) ----------
+-- Firms that pay to be a Lotwise partner. It never changes the earned order (engines/brokers.py): a partner that also ranks in the first 8 for a site gets one extra card marked Sponsored.
+CREATE TABLE IF NOT EXISTS broker_partners (
+  firm        text PRIMARY KEY,         -- spelled as in broker_deals.broker_firm
+  active      boolean NOT NULL DEFAULT true,
+  since       date NOT NULL DEFAULT current_date,
+  until       date,
+  terms       text,
+  updated_at  timestamptz NOT NULL DEFAULT now()
+);
+-- What sellers saw and clicked, once per valuation: the record a referral or placement fee is based on. No seller details are sent to a firm.
+CREATE TABLE IF NOT EXISTS broker_referrals (
+  id            serial PRIMARY KEY,
+  valuation_id  int NOT NULL REFERENCES valuations(id) ON DELETE CASCADE,
+  firm          text NOT NULL,
+  event         text NOT NULL,          -- shown | website
+  slot          int,                    -- 1 to 3 earned, 4 sponsored
+  sponsored     boolean NOT NULL DEFAULT false,
+  created_at    timestamptz NOT NULL DEFAULT now(),
+  UNIQUE (valuation_id, firm, event)
+);
 -- NYC OER cleanup projects (NYC Open Data 3279-pp7v): nearby environmental work shown next to the environmental firms.
 CREATE TABLE IF NOT EXISTS oer_sites (
   oer_numbers   text PRIMARY KEY,
@@ -471,3 +493,17 @@ CREATE TABLE IF NOT EXISTS oer_sites (
   lat           double precision,
   lon           double precision
 );
+
+-- Land value model (2026-12-14, engines/land.py): what each comp looked like when it sold, and every building sale since 2010
+ALTER TABLE dev_site_sales ADD COLUMN IF NOT EXISTS l_asis real;        -- log as-is building value per buildable SF
+ALTER TABLE dev_site_sales ADD COLUMN IF NOT EXISTS l_city real;        -- log city market value per buildable SF
+ALTER TABLE dev_site_sales ADD COLUMN IF NOT EXISTS l_fund real;        -- log $/BSF its own facts suggested, from a model trained on earlier sales only
+ALTER TABLE dev_site_sales ADD COLUMN IF NOT EXISTS built_ratio real;   -- floor area standing / buildable SF
+ALTER TABLE dev_site_sales ADD COLUMN IF NOT EXISTS l_pcs real[];      -- the lot's profile components (lot_pca.json)
+ALTER TABLE dev_site_sales ADD COLUMN IF NOT EXISTS l_fund_short real;  -- the same from the short memory copy of the model
+ALTER TABLE dev_site_sales ADD COLUMN IF NOT EXISTS l_own real;         -- log $/BSF of the lot's own previous sale
+ALTER TABLE dev_site_sales ADD COLUMN IF NOT EXISTS own_years real;     -- years between that sale and this one
+ALTER TABLE dev_site_sales ADD COLUMN IF NOT EXISTS homes real;         -- homes on the lot when it sold
+CREATE TABLE IF NOT EXISTS building_sales (bbl text, boro char(1), d date, price bigint, lpsf real, cls text, lat real, lon real);
+CREATE INDEX IF NOT EXISTS building_sales_bbl ON building_sales (bbl);
+CREATE INDEX IF NOT EXISTS building_sales_near ON building_sales (boro, cls, d);

@@ -1,0 +1,72 @@
+{
+ "version": "choice-2026-12-14",
+ "kernel": [
+  8,
+  0.7,
+  4,
+  0.02,
+  1,
+  1
+ ],
+ "own_weight": 0.6,
+ "facts": [
+  "votes",
+  "closest deal",
+  "deals within 2 mi",
+  "share in borough",
+  "price fit",
+  "active"
+ ],
+ "mean": [
+  -1.9333827867344737,
+  -3.602097401832964,
+  0.3099471334392116,
+  0.343081621927684,
+  -1.564924299300934,
+  0.6152230298814574
+ ],
+ "sd": [
+  1.0534464933524497,
+  1.6293203828220697,
+  0.6104871263748698,
+  0.17964013567744894,
+  1.207355019472419,
+  0.7700808608523124
+ ],
+ "weights": [
+  0.504549925941415,
+  0.5355549624092372,
+  0.14882070224475957,
+  0.14335670564103603,
+  0.5318526688704872,
+  0.0761083968387371
+ ],
+ "websites": {
+  "Investment Property Realty Group": "https://www.iprg.com",
+  "Cushman & Wakefield": "https://www.cushmanwakefield.com",
+  "Ariel Property Advisors": "https://arielpa.nyc",
+  "JLL": "https://www.jll.com",
+  "TerraCRG": "https://terracrg.com",
+  "Marcus & Millichap": "https://www.marcusmillichap.com",
+  "Highcap Group": "https://highcapgroup.com",
+  "Avison Young": "https://www.avisonyoung.us",
+  "Newmark": "https://www.nmrk.com",
+  "HPNY": "https://hpny.com",
+  "Matthews": "https://www.matthews.com",
+  "Brax Realty": "https://www.braxrealty.com",
+  "RIPCO Real Estate": "https://www.ripcony.com",
+  "Rosewood Realty Group": "https://www.rosewoodrg.com",
+  "GFI Realty Services": "https://gfirealty.com",
+  "CBRE": "https://www.cbre.com",
+  "KZA Realty Group": "https://kzarealty.com",
+  "Meridian Capital Group": "https://meridiancapital.com",
+  "BKREA": "https://bkrea.com",
+  "ABS Partners": "https://absre.com",
+  "Compass": "https://www.compass.com",
+  "Lee & Associates": "https://www.lee-associates.com",
+  "Leslie J. Garfield Real Estate": "https://lesliegarfield.com",
+  "RM Friedland": "https://rmfriedland.com",
+  "Carlton Group": "https://carltongroup.com",
+  "Development Site Advisors": "https://developmentsiteadvisors.com"
+ }
+}

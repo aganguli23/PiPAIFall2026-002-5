@@ -6,7 +6,6 @@
   "neighborhood": "Midtown-Times Square",
   "asking": {
    "fee": 19300000,
-   "ground_lease": 592000,
    "air_rights": 11300000
   }
  },
@@ -17,7 +16,6 @@
   "neighborhood": "Chelsea-Hudson Yards",
   "asking": {
    "fee": 28300000,
-   "ground_lease": 890000,
    "air_rights": 19900000
   }
  },
@@ -28,7 +26,6 @@
   "neighborhood": "Hell's Kitchen",
   "asking": {
    "fee": 7780000,
-   "ground_lease": 116000,
    "air_rights": 5430000
   }
  },
@@ -39,7 +36,6 @@
   "neighborhood": "Upper East Side-Yorkville",
   "asking": {
    "fee": 13100000,
-   "ground_lease": 333000,
    "air_rights": 6710000
   }
  },
@@ -50,7 +46,6 @@
   "neighborhood": "Harlem (South)",
   "asking": {
    "fee": 1470000,
-   "ground_lease": 86700,
    "air_rights": 1300000
   }
  },
@@ -61,7 +56,6 @@
   "neighborhood": "Carroll Gardens-Cobble Hill-Gowanus-Red Hook",
   "asking": {
    "fee": 10700000,
-   "ground_lease": 348000,
    "air_rights": 6120000
   }
  },
@@ -72,7 +66,6 @@
   "neighborhood": "Williamsburg",
   "asking": {
    "fee": 3240000,
-   "ground_lease": 70100,
    "air_rights": 553000
   }
  },
@@ -83,7 +76,6 @@
   "neighborhood": "South Williamsburg",
   "asking": {
    "fee": 1330000,
-   "ground_lease": 50800,
    "air_rights": 653000
   }
  },
@@ -94,7 +86,6 @@
   "neighborhood": "Bushwick (West)",
   "asking": {
    "fee": 1240000,
-   "ground_lease": 27500,
    "air_rights": 924000
   }
  },
@@ -105,7 +96,6 @@
   "neighborhood": "Coney Island-Sea Gate",
   "asking": {
    "fee": 3690000,
-   "ground_lease": 148000,
    "air_rights": 1140000
   }
  }

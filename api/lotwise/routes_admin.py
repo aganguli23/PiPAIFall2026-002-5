@@ -359,6 +359,30 @@ def handoffs(limit: int = 100):
                      LEFT JOIN valuations v ON v.id = o.valuation_id ORDER BY h.id DESC LIMIT %s""", (limit,))
 
 
+@router.get("/broker-referrals")
+def broker_referrals():
+    """Every firm we can recommend: how often sellers saw it and opened its site, and whether it is a paying partner."""
+    return db.all("""SELECT f.firm, f.deals, coalesce(r.shown, 0) shown, coalesce(r.clicks, 0) clicks, coalesce(p.active, false) partner, p.since, p.terms
+                     FROM (SELECT broker_firm firm, count(*) deals FROM broker_deals WHERE usable AND broker_firm IS NOT NULL AND NOT coalesce((raw->>'firm_closed')::bool, false) GROUP BY 1) f
+                     LEFT JOIN (SELECT firm, count(*) FILTER (WHERE event = 'shown') shown, count(*) FILTER (WHERE event = 'website') clicks FROM broker_referrals GROUP BY 1) r USING (firm)
+                     LEFT JOIN broker_partners p USING (firm) ORDER BY 5 DESC, 3 DESC, 2 DESC""")
+
+
+class BrokerPartner(BaseModel):
+    firm: str
+    active: bool
+    terms: str | None = None
+
+
+@router.put("/broker-partners")
+def set_broker_partner(body: BrokerPartner):
+    """Mark a firm as a paying partner. Its earned rank does not change: when it ranks 4 to 8 for a site it gets one extra card marked Sponsored."""
+    if not db.one("SELECT 1 x FROM broker_deals WHERE broker_firm = %s AND usable LIMIT 1", (body.firm,)):
+        raise HTTPException(400, "No site sales on record for this firm")
+    return db.run("""INSERT INTO broker_partners (firm, active, terms) VALUES (%s, %s, %s) ON CONFLICT (firm) DO UPDATE SET active = excluded.active,
+                     terms = coalesce(excluded.terms, broker_partners.terms), updated_at = now() RETURNING *""", (body.firm, body.active, body.terms))
+
+
 class HandoffStatus(BaseModel):
     status: str
 

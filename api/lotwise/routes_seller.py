@@ -1,20 +1,21 @@
 """Seller endpoints added for model v2 (2026-12-10).
 
 POST /api/value            v1's public endpoint (same request and response as final_simple's /lotwise/api/value), now backed by
-                           the v2 model (hand-set score + CatBoost comp picker, BYM2 structure multiples). Also values lots that
+                           the v2 model (engines/land.py, regularized BYM2 structure multiples). Also values lots that
                            never had a development-site sale, which v1 could not.
 GET  /api/examples         the same 10 example lots v1 shows, with asking prices
 GET  /api/bbl?address=     address -> BBL (NYC Planning GeoSearch)
 POST /api/valuations/quick the seller app's one-step valuation: address or BBL (+ optional asking prices) -> fee, ground lease
                            and air rights valuations stored like an intake's, so the results page, comps, PDF and history work
 GET  /api/valuations/{vid}/professionals
-                           who to call: the 3 announced development site sales most like this lot with their brokers, and the 3
+                           who to call: the 3 broker firms ranked best for this lot (engines/brokers.py) with their most similar sale, and the 3
                            best fitting appraisal and environmental firms (with this lot's environmental flags and nearby cleanups)
 GET  /api/valuations/{vid}/history
-                           what the model would have said every quarter from Q1 2019 to today, each quarter using only the
+                           what the model would have said every quarter from the first one with two years of real deals behind it, each quarter using only the
                            sales and deals recorded before it (the multiples are today's model)."""
 import json
 import math
+import random
 import re
 from datetime import date
 from functools import lru_cache
@@ -24,13 +25,14 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
 from . import auth, db, engines, property_lookup as PL
+from .engines import brokers as BR
 from .engines.devsite import STRUCTURES, covers_structures
 from .routes_intake import store_devsite
 
 router = APIRouter(tags=["seller"])
 EXAMPLES = json.loads((Path(__file__).parent / "examples.json").read_text())
 VERDICT_BAND = 0.15            # asking within +-15% of the estimate is "in line with market" (same rule as v1)
-MODEL = "v2: hand-set score + CatBoost comp picker, BYM2 structure multiples"
+MODEL = "v2: learned comp model, 3.5 and 10.5 year memory (4 to 8 adjusted site sales within 5 km), regularized BYM2 structure multiples"
 
 
 def verdict(estimate, asking):
@@ -120,7 +122,7 @@ def value(body: ValueIn):
         out[k] = {"ok": qty > 0, "multiple": r["structure_factor"], "per_unit": per, "quantity_sf": qty, "value": r["value"],
                   "low": r["value_low"], "high": r["value_high"], "nearby_deals": e["structure_comps_used"],
                   "deals_share": int(m.group(1)) / 100 if m else 0.0, "verdict": verdict(r["value"], asking[k]),
-                  "confidence": r["confidence"],
+                  "confidence": r["confidence"], **({"first_year_rent": e["lease_rent"]["first_year"]} if e.get("lease_rent") else {}),
                   "message": None if qty > 0 else "No unused buildable SF on this lot, so there are no air rights to value."}
     return {"bbl": s["bbl"], "as_of": date.today().isoformat(), "borough": s.get("borough"), "neighborhood": s.get("nta_name"),
             "zoning": s.get("zonedist1"), "buildable_sf": round(s["bsf"]), "address": s.get("label"), "model": MODEL, "result": out}
@@ -150,12 +152,30 @@ def quick(body: QuickIn, user: dict = Depends(auth.current_user)):
     return {"valuation_ids": ids, "intake_session_id": sess["id"]}
 
 
-# ---------------------------------------------------------------- quarterly history since Q1 2019
-def quarter_ends(today: date) -> list[tuple[str, date]]:
+# ---------------------------------------------------------------- quarterly history
+LAND_START = date(2014, 1, 1)      # the first year whose long memory model has its full 10.5 years of sales behind it (data starts in 2003)
+
+
+@lru_cache(maxsize=1)
+def history_start() -> date:
+    """Air rights and ground leases go back only as far as their multiples are supported: the first quarter end with two full years (the engine's
+    deal window) of real air rights AND ground lease deals behind it. The longer sales history the comp picker trains on
+    (dev_site_sales_hist) never moves this."""
+    firsts = [r["d"] for r in db.all("""SELECT structure, min(deal_date) d FROM structure_comps WHERE verified AND NOT is_synthetic
+                                        AND implied_multiple > 0 GROUP BY structure""")]
+    if len(firsts) < 2:
+        return date(2019, 1, 1)
+    d = max(firsts)
+    return date(d.year + 2, d.month, min(d.day, 28))
+
+
+def quarter_ends(today: date, start: date) -> list[tuple[str, date]]:
     out = []
-    for y in range(2019, today.year + 1):
+    for y in range(start.year, today.year + 1):
         for q, (m, d) in enumerate(((3, 31), (6, 30), (9, 30), (12, 31)), 1):
             end = date(y, m, d)
+            if end < start:
+                continue
             if end <= today:
                 out.append((f"Q{q} {y}", end))
             elif date(y, m - 2, 1) <= today:          # the quarter we are in: value as of today
@@ -165,26 +185,29 @@ def quarter_ends(today: date) -> list[tuple[str, date]]:
 
 @lru_cache(maxsize=256)
 def _history(subject_json: str, structures: tuple, ars: float | None, today: date) -> list[dict]:
+    """Every quarter valued as of that day by the models of its time (land.blend), which never saw a later sale. Land value goes back to LAND_START, air rights and ground
+    leases to the first quarter with enough real deals."""
     s = json.loads(subject_json)
-    rows = []
-    for label, end in quarter_ends(today):
+    rows, bsf, deals = [], float(s.get("bsf") or 0), history_start()
+    for label, end in quarter_ends(today, LAND_START):
         row = {"quarter": label, "as_of": end.isoformat()}
-        for r in engines.value_devsite(s, list(structures), as_of=end.isoformat(), air_rights_sf=ars):
+        for r in engines.value_devsite(s, list(structures) if end >= deals else ["fee"], as_of=end.isoformat(), air_rights_sf=ars):
             if r.get("unavailable"):
                 continue
             row[r["structure"]] = {"value": r["value"], "low": r["value_low"], "high": r["value_high"],
                                    "ppbsf": round(r["base_ppbsf"], 2), "comps": len(r["comps"]),
                                    "deals": r["explanation"]["structure_comps_used"], "window_years": r["explanation"]["window_years"]}
+        if "fee" in row and bsf:
+            row["fee"].update(ppbsf_low=round(row["fee"]["low"] / bsf, 2), ppbsf_high=round(row["fee"]["high"] / bsf, 2))
         rows.append(row)
     return rows
 
 
-def history_rows(v: dict) -> list[dict]:
-    """Every quarter's value for a valuation's lot (cached per lot and day). Also used by the PDF report."""
-    s = v["subject"] or {}
-    ars = (v["inputs"] or {}).get("air_rights_sf")
+def history_rows(v: dict) -> tuple[tuple, list[dict]]:
+    """(structures, every quarter's value) for a valuation's lot, cached per lot and day. Also used by the PDF report."""
+    s, ars = v["subject"] or {}, (v["inputs"] or {}).get("air_rights_sf")
     structures = tuple(x for x in STRUCTURES if x == "fee" or covers_structures(s))
-    return _history(json.dumps(s, sort_keys=True, default=str), structures, ars if isinstance(ars, (int, float)) else None, date.today())
+    return structures, _history(json.dumps(s, sort_keys=True, default=str), structures, ars if isinstance(ars, (int, float)) else None, date.today())
 
 
 @router.get("/api/valuations/{vid}/history")
@@ -192,38 +215,12 @@ def history(vid: int, user: dict = Depends(auth.current_user)):
     v = db.one("SELECT * FROM valuations WHERE id = %s AND (user_id = %s OR %s)", (vid, user["id"], user["role"] == "admin"))
     if not v or v["engine"] != "devsite":
         raise HTTPException(404, "Valuation not found")
-    s = v["subject"] or {}
-    structures = tuple(x for x in STRUCTURES if x == "fee" or covers_structures(s))
-    return {"structures": list(structures), "rows": history_rows(v),
-            "note": "Each quarter uses only the sales and deals recorded before that quarter ended, on today's zoning and "
-                    "buildable SF. The air rights and ground lease multiples are today's model."}
-
-
-# ---------------------------------------------------------------- value now, for the alerts on My valuations (2026-12-14)
-ALERT_MOVE = 0.10   # My valuations flags a lot whose value has moved this much since it was valued
-
-
-@lru_cache(maxsize=512)
-def _today(subject_json: str, structure: str, ars: float | None, today: date) -> dict | None:
-    r = engines.value_devsite(json.loads(subject_json), [structure], air_rights_sf=ars)
-    r = r[0] if r and not r[0].get("unavailable") else None
-    return {"value": r["value"], "low": r["value_low"], "high": r["value_high"]} if r else None
-
-
-@router.get("/api/valuations/{vid}/today")
-def value_today(vid: int, user: dict = Depends(auth.current_user)):
-    """What the model says this lot is worth today, with today's sales and deals, next to the stored value. Seller comp edits
-    are not carried over: this is the fresh model view."""
-    v = db.one("SELECT * FROM valuations WHERE id = %s AND (user_id = %s OR %s)", (vid, user["id"], user["role"] == "admin"))
-    if not v or v["engine"] != "devsite":
-        raise HTTPException(404, "Valuation not found")
-    ars = (v["inputs"] or {}).get("air_rights_sf")
-    now = _today(json.dumps(v["subject"] or {}, sort_keys=True, default=str), v["structure"] or "fee",
-                 ars if isinstance(ars, (int, float)) else None, date.today())
-    was = float(v["value"] or 0)
-    change = (now["value"] / was - 1) if now and was else None
-    return {"valued": was, "valued_on": v["created_at"].date().isoformat(), "today": now, "change": change,
-            "alert": change is not None and abs(change) >= ALERT_MOVE}
+    structures, rows = history_rows(v)
+    return {"structures": list(structures), "rows": rows, "unit": "total",
+            "note": "Each quarter uses only the sales and deals recorded before that quarter ended, on today's zoning, building and buildable SF, and is valued by the "
+                    "models of its time, which never saw a later sale. A model is retrained every January and phased in over the year, so a retrain never looks like "
+                    "a market move. Land value starts in 2014, the first year with a full 10.5 years of sales behind it. Air rights and ground leases start "
+                    "where two years of real deals are on record, and their multiples are today's."}
 
 
 # ---------------------------------------------------------------- who to call (brokers, appraisers, environmental firms)
@@ -244,52 +241,47 @@ def _month(d) -> str:
     return d.strftime("%b %Y") if d else "date not given"
 
 
-def similar_broker_deals(s: dict, land_ppbsf: float | None, k: int = 3) -> list[dict]:
-    """The k announced development site sales most like this lot: near, similar buildable SF and $/BSF, recent."""
+def _plural(n: int, one: str) -> str:
+    return f"{n} {one}" + ("" if n == 1 else "s")
+
+
+def broker_cards(s: dict, price: float | None) -> tuple[list[dict], dict | None]:
+    """(three brokers to call, one sponsored card or None). The order is engines/brokers.py: earned, never paid for. Each card says why this firm, with its most similar sale."""
     boro = PL.BORO_NAME.get(str(s.get("bbl") or "")[:1])
-    rows = db.all("""SELECT * FROM broker_deals WHERE usable AND lat IS NOT NULL AND bbl IS DISTINCT FROM %s
-                     AND (announced IS NULL OR announced >= current_date - interval '3 years')""", (s.get("bbl"),))
-    bsf = float(s.get("bsf") or 0)
-    out = []
-    for r in rows:
-        km = _km(s["lat"], s["lon"], r["lat"], r["lon"])
-        yrs = (date.today() - r["announced"]).days / 365.25 if r["announced"] else 1.5
-        size = abs(math.log(float(r["buildable_sf"]) / bsf)) if r["buildable_sf"] and bsf else 1.0
-        price = abs(math.log(float(r["price_per_bsf"]) / land_ppbsf)) if r["price_per_bsf"] and land_ppbsf else 0.7
-        score = -min(km, 25) / 2.5 - 0.8 * size - 0.6 * price - 0.4 * yrs + (0.6 if r["borough"] == boro else 0)
-        out.append((score, km, r))
-    out.sort(key=lambda x: x[0], reverse=True)
-    res = []
-    for score, km, r in out[:k]:
-        bits = [f"{km * 0.621:.1f} mi away"]
-        if r["buildable_sf"]:
-            bits.append(f"{float(r['buildable_sf']):,.0f} buildable SF")
-        if r["price_per_bsf"]:
-            bits.append(f"${float(r['price_per_bsf']):,.0f}/BSF")
-        bits.append(_month(r["announced"]))
+    web = BR.model()["websites"]
+
+    def card(f: dict, sponsored: bool = False) -> dict:
+        r = f["deal"]
         url = (r["raw"] or {}).get("article_url") or r["source_url"].split("#")[0]
-        res.append({"address": r["address"], "neighborhood": r["neighborhood"], "borough": r["borough"],
-                    "sale_price": float(r["sale_price"]) if r["sale_price"] else None,
-                    "price_per_bsf": float(r["price_per_bsf"]) if r["price_per_bsf"] else None,
-                    "buildable_sf": float(r["buildable_sf"]) if r["buildable_sf"] else None,
-                    "announced": str(r["announced"]) if r["announced"] else None, "broker_firm": r["broker_firm"],
-                    "named_brokers": r["named_brokers"], "source_url": url, "source": r["source"], "distance_mi": round(km * 0.621, 2),
-                    "reason": ", ".join(bits), "notes": r["notes"]})
-    return res
+        here = _plural(f["near"], "site sale") + " on record within 3 miles of you" if f["near"] else _plural(f["in_boro"], "site sale") + f" on record in {'the Bronx' if boro == 'Bronx' else boro}" if f["in_boro"] else _plural(f["total"], "site sale") + " on record in NYC"
+        why = [here] + ([f"{f['recent']} across the city since {date.today().year - 3}"] if f["recent"] else [])
+        fact = [f"{f['km'] * 0.621:.1f} mi away"] + ([f"{float(r['buildable_sf']):,.0f} buildable SF"] if r["buildable_sf"] else []) + ([f"${float(r['price_per_bsf']):,.0f}/BSF"] if r["price_per_bsf"] else []) + [_month(r["announced"])]
+        return {"broker_firm": f["firm"], "website": web.get(f["firm"]), "why": ", ".join(why), "firm_deals_nearby": f["near"], "firm_deals": f["total"], "partner": bool(f.get("partner")), "sponsored": sponsored,
+                "address": r["address"], "neighborhood": r["neighborhood"], "borough": r["borough"], "sale_price": float(r["sale_price"]), "price_per_bsf": float(r["price_per_bsf"]) if r["price_per_bsf"] else None,
+                "buildable_sf": float(r["buildable_sf"]) if r["buildable_sf"] else None, "announced": str(r["announced"]) if r["announced"] else None, "named_brokers": r["named_brokers"],
+                "firm_then": (r["raw"] or {}).get("firm_then"), "source_url": url, "source": r["source"], "distance_mi": round(f["km"] * 0.621, 2), "reason": ", ".join(fact)}
+    if s.get("lat") is None:
+        return [], None
+    top, paid = BR.pick(BR.rank(s["lat"], s["lon"], boro, price, BR.deals(date.today(), s.get("bbl"))))
+    return [card(f) for f in top], card(paid, True) if paid else None
 
 
-def _rank_firms(kind: str, needs: list[str], boro: str | None, k: int = 3) -> list[dict]:
-    firms = db.all("SELECT * FROM professionals WHERE kind = %s", (kind,))
+def _rank_firms(kind: str, needs: list[str], s: dict, k: int = 3) -> list[dict]:
+    """Firms that cover what this lot needs. Many fit about equally well, so among those within one need of the best the three are drawn by lot, better fits more often, with the
+    draw fixed by the lot's BBL: a seller always sees the same three for a lot, and different lots spread the calls over the firms."""
+    boro = PL.BORO_NAME.get(str(s.get("bbl") or "")[:1])
     scored = []
-    for f in firms:
+    for f in db.all("SELECT * FROM professionals WHERE kind = %s", (kind,)):
         have = [n for n in needs if n in (f["specialties"] or [])]
-        score = len(have) + (0.5 if boro in (f["boroughs"] or []) else 0) + (0.3 if f["phone"] else 0)
-        scored.append((score, have, f))
-    scored.sort(key=lambda x: (-x[0], x[2]["firm"]))
+        u = random.Random(f"{s.get('bbl')}|{f['firm']}").random()
+        fit = len(have) - (0 if not f["boroughs"] or boro in f["boroughs"] else 5)
+        scored.append((fit, fit + (0.3 if f["phone"] else 0) - 0.8 * math.log(-math.log(min(max(u, 1e-9), 1 - 1e-9))), have, f))
+    best = max((x[0] for x in scored), default=0)
+    scored.sort(key=lambda x: (x[0] >= best - 1, x[1]), reverse=True)
     return [{"firm": f["firm"], "website": f["website"], "phone": f["phone"], "office": f["office"], "evidence": f["evidence"],
              "evidence_url": f["evidence_url"], "matches": [NEEDS_LABEL[n] for n in have],
              "reason": ("Works on " + ", ".join(NEEDS_LABEL[n] for n in have)) if have else "Covers this borough"}
-            for _, have, f in scored[:k]]
+            for _, _, have, f in scored[:k]]
 
 
 @router.get("/api/valuations/{vid}/professionals")
@@ -298,19 +290,21 @@ def professionals(vid: int, user: dict = Depends(auth.current_user)):
     if not v or v["engine"] != "devsite":
         raise HTTPException(404, "Valuation not found")
     s = v["subject"] or {}
-    boro = PL.BORO_NAME.get(str(s.get("bbl") or "")[:1])
     sibs = {r["structure"]: r for r in db.all("""SELECT DISTINCT ON (structure) structure, value, base_ppbsf FROM valuations
                                                 WHERE intake_session_id IS NOT DISTINCT FROM %s AND user_id = %s ORDER BY structure, id DESC""",
                                              (v["intake_session_id"], v["user_id"]))} if v["intake_session_id"] else {v["structure"]: v}
     land = float((sibs.get("fee") or v)["base_ppbsf"] or 0) or None
-    brokers = similar_broker_deals(s, land)
+    brokers, sponsored = broker_cards(s, land * float(s.get("bsf") or 0) or None if land else None)
+    for slot, b in enumerate(brokers + ([sponsored] if sponsored else []), 1):
+        if user["id"] == v["user_id"]:                     # a teammate looking at a seller's page is not a referral
+            db.run("INSERT INTO broker_referrals (valuation_id, firm, event, slot, sponsored) VALUES (%s, %s, 'shown', %s, %s) ON CONFLICT DO NOTHING", (vid, b["broker_firm"], 4 if b["sponsored"] else slot, b["sponsored"]))
 
     appr_needs = ["development_site", "land"]
     if float((sibs.get("air_rights") or {}).get("value") or 0) > 0:
         appr_needs.insert(0, "air_rights")
     if "ground_lease" in sibs:
         appr_needs.insert(0, "ground_lease")
-    appraisers = _rank_firms("appraiser", appr_needs, boro)
+    appraisers = _rank_firms("appraiser", appr_needs, s)
 
     e = db.one("SELECT hazmat, air, noise FROM ref_edesig WHERE bbl = %s", (str(s.get("bbl")),)) or {}
     near = db.all("SELECT * FROM oer_sites WHERE lat BETWEEN %s AND %s AND lon BETWEEN %s AND %s",
@@ -336,8 +330,20 @@ def professionals(vid: int, user: dict = Depends(auth.current_user)):
         env_needs.append("pre_demolition_survey")
     if not signals:
         signals.append("Nothing on record flags this lot, but most buyers and lenders still ask for a Phase I report.")
-    env = _rank_firms("environmental", list(dict.fromkeys(env_needs)), boro)
+    env = _rank_firms("environmental", list(dict.fromkeys(env_needs)), s)
     nearby = [{"project": r["project_name"], "program": r["program"], "phase": r["phase"], "distance_mi": round(r["km"] * 0.621, 2),
                "doc_url": r["doc_url"]} for r in near[:3]]
-    return {"brokers": brokers, "appraisers": appraisers, "environmental": env, "env_signals": signals, "oer_nearby": nearby,
+    return {"brokers": brokers, "sponsored": sponsored, "appraisers": appraisers, "environmental": env, "env_signals": signals, "oer_nearby": nearby,
             "oer_nearby_count": len(near)}
+
+
+class Click(BaseModel):
+    firm: str
+
+
+@router.post("/api/valuations/{vid}/broker-click")
+def broker_click(vid: int, body: Click, user: dict = Depends(auth.current_user)):
+    """The seller opened a recommended firm's website. Counted once per valuation and firm, and only for a firm this valuation showed."""
+    return {"ok": bool(db.run("""INSERT INTO broker_referrals (valuation_id, firm, event, slot, sponsored)
+                                 SELECT r.valuation_id, r.firm, 'website', r.slot, r.sponsored FROM broker_referrals r JOIN valuations v ON v.id = r.valuation_id
+                                 WHERE r.valuation_id = %s AND r.firm = %s AND r.event = 'shown' AND v.user_id = %s ON CONFLICT DO NOTHING RETURNING id""", (vid, body.firm, user["id"])))}

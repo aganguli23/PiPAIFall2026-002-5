@@ -1,17 +1,15 @@
-"""Development-site engine (MVP v1).
+"""Development-site engine.
 
-  fee $/BSF       = comps base $/BSF x fee NTA multiple
-  fee value       = fee $/BSF x lot BSF
+  land $/BSF      = weighted average of 4 to 8 comparable site sales within 5 km, each adjusted for how it differs (land.py, all weights learned)
+  fee value       = land $/BSF x lot BSF
   air rights      = blended $/rights SF x rights SF being sold
-  ground lease    = blended rent $/BSF x lot BSF                                         -> year-1 ground rent ($/yr)
+  ground lease    = blended lease value $/BSF x lot BSF                                  -> total value of the lease (present value of all rent)
   blended $/SF    = fit-weighted geometric blend of up to 3 real same-structure deals within 1 mile and 2 years with the
-                    anchor "fee $/BSF x NTA structure multiple", which counts as anchor_k deals (settings.structure_rules)
+                    anchor "land $/BSF x NTA structure multiple", which counts as anchor_k deals (settings.structure_rules)
 
-- Comps base: always 5 fee development-site sales from the 2 years before the valuation date, chosen by the comp picker
-  (ranker.py). Each comp's $/BSF is divided by its own NTA's multiple first, so a pricier neighborhood does not leak into
-  the subject. The subject's multiple is applied once.
+- Comps are commercial development site sales (no 1 or 2 family homes) from the 5 years before the valuation date, recent ones counting more.
 - Structure multiples come from calibration on real Manhattan and Brooklyn comps (nta_structure_multiples), shrunk toward the broker
-  priors (air rights 0.50, ground lease 0.04) and toward adjacent NTAs. Ground lease and air rights cover Manhattan and Brooklyn.
+  priors (air rights 0.50, ground lease 0.60) and toward adjacent NTAs. Ground lease and air rights cover Manhattan and Brooklyn.
 - Synthetic comps never enter a seller's valuation. The blend weights were tuned by leave-one-out backtests.
 """
 import math
@@ -20,8 +18,8 @@ from datetime import date, timedelta
 from .. import db
 from ..property_lookup import haversine_m
 from . import comps as C
-from . import lotmult, params
-from .ranker import get_ranker, softmax_weights
+from . import land, params
+from .ranker import softmax_weights
 from .structure_ranker import get_structure_ranker
 
 STRUCTURES = ("fee", "ground_lease", "air_rights")
@@ -34,79 +32,49 @@ def covers_structures(subject: dict) -> bool:
     return str(subject.get("bbl") or "")[:1] in STRUCTURE_BOROUGHS
 
 
-def _sale_rows(sale_ids: list[str], subject: dict, as_of) -> list[dict]:
-    if not sale_ids:
-        return []
-    rows = db.all("""SELECT s.*, f.ped_count FROM dev_site_sales s LEFT JOIN comp_features f USING (sale_id)
-                     WHERE s.sale_id = ANY(%s) AND s.lat IS NOT NULL AND s.price_per_bsf > 0""", (list(sale_ids),))
-    d = date.fromisoformat(as_of) if as_of else date.today()
-    C.enrich(subject, rows, d.isoformat())
-    for r in rows:
-        r["features"] = C.features(subject, r, d)
-        r["distance_km"] = round(r["features"]["dist_km"], 2)
-    return rows
+def _sale_rows(sale_ids: list[str]) -> list[dict]:
+    return db.all("SELECT * FROM dev_site_sales WHERE sale_id = ANY(%s) AND lat IS NOT NULL AND price_per_bsf > 0", (list(sale_ids),)) if sale_ids else []
 
 
 def pick_comps(subject: dict, as_of: str | None = None, exclude_sale_ids=(), add_sale_ids=(),
-               exclude_bbl: str | None = None) -> tuple[list[dict], dict]:
-    """The 5 best fee comps from the 2 years before `as_of` (widening only if the whole city has fewer than 5)."""
-    cfg = params.setting("comp_rules")
-    k = int(cfg["fee_k"])
-    excl = set(exclude_sale_ids)
-    window = float(cfg["window_years"])
-    cands, widen = [], 0
-    # widen the frontage band first (2 steps), then the time window, only as far as needed to reach 5 comps
-    plan = [(float(cfg["window_years"]), w, False) for w in (0, 1, 2)] + [(float(y), 2, False) for y in cfg["fallback_years"]]
-    plan.append((float(cfg["fallback_years"][-1]), 2, True))   # last resort: wider box, still the subject's borough
-    for yrs, wf, wide in plan:
-        cands = [c for c in C.candidates(subject, as_of, int(cfg["min_candidates"]), exclude_bbl, years=yrs, frontage_widen=wf, wide=wide)
-                 if c["sale_id"] not in excl]
-        window, widen = yrs, wf
-        if len(cands) >= k:
-            break
-    ranker = get_ranker()
-    for c, s in zip(cands, ranker.score(cands)):
-        c["score"] = s
-    cands.sort(key=lambda c: c["score"], reverse=True)
-    chosen = cands[:k]
+               exclude_bbl: str | None = None, site: dict | None = None) -> tuple[list[dict], dict]:
+    """The 4 to 8 best comps (land.pool, land.choose), plus any the seller added."""
+    t = date.fromisoformat(as_of) if as_of else date.today()
+    s = site or land.site(subject, t)
+    cands = land.pool(subject, t, exclude_bbl, exclude_sale_ids)
+    extra = _sale_rows(list(add_sale_ids))
+    for c in extra:
+        c["added_by_user"] = True
+    land.score(subject, s, cands + extra, t)
+    chosen = land.choose(cands)
     have = {c["sale_id"] for c in chosen}
-    extra = _sale_rows([s for s in add_sale_ids if s not in have], subject, as_of)
-    if extra:
-        for c, s in zip(extra, ranker.score(extra)):
-            c["score"], c["added_by_user"] = s, True
-        chosen += extra
-    return chosen, {"ranker": ranker.version, "ranker_kind": ranker.kind, "candidates": len(cands),
-                    "window_years": window, "window_widened": window > float(cfg["window_years"]), "frontage_widened": widen,
-                    "frontage_band_ft": [round(x) if x < 1e8 else None for x in C.frontage_band(subject, widen)]}
+    extra = [c for c in extra if c["sale_id"] not in have]
+    oldest = max((c["factors"]["years_before"] for c in chosen), default=0.0)
+    recent = sum(c["factors"]["years_before"] <= 3 for c in cands)
+    return chosen + extra, {"model": land.model()["version"], "candidates": len(cands), "window_years": math.ceil(oldest) or 1, "window_widened": recent < 8}
 
 
-def base_ppbsf(chosen: list[dict]) -> dict:
-    """Score-weighted geometric mean of NTA-normalized comp $/BSF, plus its spread (log sd)."""
+def comps_view(chosen: list[dict]) -> dict:
+    """Land $/BSF: the weighted (geometric) average of the adjusted comps, and how far they spread around it (log sd)."""
     if not chosen:
-        return {"base": 0.0, "spread": None}
-    weights = softmax_weights([c["score"] for c in chosen])
-    logs = []
-    for c, w in zip(chosen, weights):
-        m = 1.0                                   # no multiple on land $/BSF: comps count at their own $/BSF
-        c["comp_ppbsf"] = float(c["price_per_bsf"])
-        c["comp_nta_multiple"] = m
-        c["normalized_ppbsf"] = c["comp_ppbsf"] / m
-        c["weight"] = w
-        c["reason"] = C.reason(c) + (" (added by you)" if c.get("added_by_user") else "")
-        logs.append(math.log(max(c["normalized_ppbsf"], 1)))
+        return {"base": 0.0, "spread": None, "differs": 0.6}
+    weights = softmax_weights([c["score"] for c in chosen], 1.0)
+    logs = [math.log(max(float(c["price_per_bsf"]), 1)) + c["adjust"] for c in chosen]
+    for c, w, l in zip(chosen, weights, logs):
+        c["comp_ppbsf"], c["normalized_ppbsf"] = float(c["price_per_bsf"]), math.exp(l)
+        c["weight"], c["reason"] = w, land.reason(c) + (" (added by you)" if c.get("added_by_user") else "")
     mu = sum(w * l for w, l in zip(weights, logs))
-    var = sum(w * (l - mu) ** 2 for w, l in zip(weights, logs))
-    return {"base": math.exp(mu), "spread": math.sqrt(var)}
+    return {"base": math.exp(mu), "spread": math.sqrt(sum(w * (l - mu) ** 2 for w, l in zip(weights, logs))), "differs": sum(w * c["differs"] for w, c in zip(weights, chosen))}
 
 
 def fee_ppbsf(subject: dict, as_of: str | None = None, exclude_sale_ids=(), add_sale_ids=(), exclude_bbl=None) -> dict:
-    """The engine's fee $/BSF for a lot on a date: what calibration and every structure build on."""
-    chosen, meta = pick_comps(subject, as_of, exclude_sale_ids, add_sale_ids, exclude_bbl=exclude_bbl)
-    b = base_ppbsf(chosen)
-    # Land $/BSF is the comps' weighted average itself: no multiple is applied to it (2026-12-03, user rule). The only
-    # multiples are the air rights and ground lease conversion factors, applied after (params.structure_multiple).
-    return {"chosen": chosen, "meta": meta, "base": b["base"], "spread": b["spread"], "nta_multiple": 1.0,
-            "nta_placeholder": False, "fee_ppbsf": b["base"]}
+    """Land $/BSF for a lot on a date: what the fee value, calibration and both other structures build on."""
+    t = date.fromisoformat(as_of) if as_of else date.today()
+    s = land.site(subject, t)
+    chosen, meta = pick_comps(subject, as_of, exclude_sale_ids, add_sale_ids, exclude_bbl=exclude_bbl, site=s)
+    v = comps_view(chosen)
+    return {"chosen": chosen, "meta": meta, "base": v["base"], "fee_ppbsf": v["base"], "spread": v["spread"], "house": s["cls"] == "house",
+            "half_width": land.half_width(v["spread"] if v["spread"] is not None else 0.6, v["differs"], land.disagreement(chosen))}
 
 
 # ---------------------------------------------------------------- structure comps
@@ -149,6 +117,8 @@ def structure_per_unit(structure: str, fee_ppbsf_value: float, multiple: float, 
     if anchor <= 0:
         return {"anchor": 0.0, "per_unit": 0.0, "comp_share": 0.0, "comps_geo": None}
     per = math.exp((sum(w * l for w, l in pts) + k * math.log(anchor)) / (tw + k))
+    if pts:                                       # the multiple in the anchor is already limited; the blend with deals gets the same limit
+        per = fee_ppbsf_value * params.limit_share(per / fee_ppbsf_value, structure)
     for r in near:
         r["weight_share"] = round(float(r["fit_weight"]) / (tw + k), 3)
     geo = math.exp(sum(w * l for w, l in pts) / tw) if tw else None
@@ -163,14 +133,22 @@ def rights_sf(subject: dict, requested: float | None) -> tuple[float, str]:
     return unused, "unused"
 
 
+def first_year_rent(total: float) -> float:
+    """What rent could start at if its whole stream is worth `total` today (settings.lease_rent: length, yearly increase, discount rate). An illustration only."""
+    c = params.setting("lease_rent")
+    n, g, r = float(c["years"]), float(c["growth"]), float(c["rate"])
+    return total / n * (1 + r) if abs(r - g) < 1e-9 else total * (r - g) / (1 - ((1 + g) / (1 + r)) ** n)
+
+
 # ---------------------------------------------------------------- valuation
-def _band(fee_spread: float | None, struct: str, n_near: int) -> float:
-    """Half-width of the range in log terms. Fee: the comps' own spread. Structures: the backtest error of the rule,
-    a little tighter when nearby deals exist."""
+def _band(fee_half: float, struct: str, n_near: int) -> float:
+    """Half-width of the range in log terms. Fee: land.half_width, set to hold about 2 in 3 sales. Structures: the backtest error
+    of the rule, a little tighter when nearby deals exist."""
     if struct == "fee":
-        s = fee_spread if fee_spread is not None else 0.35
-        return min(max(s, 0.10), 0.50)
+        return fee_half
     b = float(params.setting("structure_rules")["band_log"][struct])
+    if struct == "ground_lease":                  # nearby lease deals did not make the estimate better in the backtest
+        return b
     return b * (0.85 if n_near else 1.15)
 
 
@@ -184,15 +162,13 @@ def value_devsite(subject: dict, structures: list[str], as_of: str | None = None
         warnings.append("Max FAR could not be resolved from the zoning tables for this district, so buildable SF may be 0 or understated.")
     if subject.get("wide_narrow_differs"):
         warnings.append("This district allows more FAR on a wide street. The narrow-street FAR was used, which is conservative.")
-    if meta["frontage_widened"]:
-        warnings.append("Too few comps with similar frontage, so the frontage match was loosened"
-                        + (" to any lot over 25 ft." if meta["frontage_widened"] >= 2 else " to 1/3x-3x."))
     if meta["window_widened"]:
-        warnings.append(f"Fewer than 5 development-site sales in the 2 years before this date, so comps go back {meta['window_years']:g} years.")
-    if len(chosen) < 5:
-        warnings.append("Fewer than 5 comparable sales were available. Treat this value as rough.")
+        warnings.append(f"Fewer than 8 development site sales within 5 km in the 3 years before this date, so comps go back up to {meta['window_years']:g} years.")
+    if len(chosen) < 4:
+        warnings.append("Fewer than 4 comparable sales were available within 5 km. Treat this value as rough.")
+    if f["house"]:
+        warnings.append("This lot has a 1 or 2 family home. The model is built for commercial sites, so treat this value as rough.")
     med_km = sorted(c["distance_km"] for c in chosen)[len(chosen) // 2] if chosen else 99
-    fee_spread = f["spread"] if f["spread"] is not None else 0.35
     out = []
     for s in [x for x in (structures or ["fee"]) if x in STRUCTURES]:
         if s in STRUCTURE_ONLY and not covers_structures(subject):
@@ -201,10 +177,10 @@ def value_devsite(subject: dict, structures: list[str], as_of: str | None = None
             continue
         w = list(warnings)
         steps = [
-            {"key": "comps", "label": f"Comps base: {len(chosen)} fee sales from the last {meta['window_years']:g} years",
-             "value": round(f["base"], 2), "unit": "$/BSF",
-             "note": "Weighted average of the comps' $/BSF, weighted by how similar each comp is to this lot."},
-            {"key": "fee_ppbsf", "label": "Land value", "value": round(f["fee_ppbsf"], 2), "unit": "$/BSF"},
+            {"key": "fee_ppbsf", "label": f"Land value: {len(chosen)} comparable sales from the last {meta['window_years']:g} years",
+             "value": round(f["fee_ppbsf"], 2), "unit": "$/BSF",
+             "note": "Weighted average of the comps' adjusted $/BSF. Closer, more recent and more similar sites count more, and each sale is "
+                     "adjusted part of the way for how your site differs from it."},
         ]
         mult, msrc, sway, near, qty, qty_label, qty_src, unit = 1.0, {"kind": "fee"}, 0.0, [], bsf, "Buildable SF", "zoning", "total"
         per_unit = f["fee_ppbsf"]
@@ -213,15 +189,15 @@ def value_devsite(subject: dict, structures: list[str], as_of: str | None = None
             near = structure_comps_near(subject, s, as_of, exclude_ids=exclude_structure_ids, exclude_bbls=[subject.get("bbl")])
             su = structure_per_unit(s, f["fee_ppbsf"], mult, near)
             per_unit, sway = su["per_unit"], (su["per_unit"] / su["anchor"] - 1) if su["anchor"] else 0.0
-            dflt = "50% of land $/BSF" if s == "air_rights" else "4% of land value a year"
+            dflt = "50% of land $/BSF" if s == "air_rights" else "60% of land value"
             src_note = {"nta": f"Converts land value to this structure. Default {dflt}, shifted by the real deals in and near this "
-                               f"NTA ({msrc['n_comps']} here) and this lot's size, density and transit (BYM2 model, not capped).",
+                               f"NTA ({msrc['n_comps']} here) and this lot's size, density and transit (regularized BYM2 model).",
                         "level": f"Default {dflt}, shifted by the Manhattan and Brooklyn deals (none in or near this NTA).",
                         "prior": f"Default {dflt} (calibration pending)."}[msrc["kind"]]
-            unit_word = "$/rights SF" if s == "air_rights" else "$/BSF per year"
+            unit_word = "$/rights SF" if s == "air_rights" else "$/BSF"
             steps.append({"key": "multiple", "value": round(mult, 4), "unit": "x", "note": src_note,
                           "label": "Air rights multiple (air rights price per SF as a share of land $/BSF)" if s == "air_rights"
-                                   else "Ground lease multiple (year-1 rent as a share of land value)"})
+                                   else "Ground lease multiple (total value of the lease as a share of land value)"})
             steps.append({"key": "anchor", "label": "Model estimate (land $/BSF x multiple)", "value": round(su["anchor"], 2),
                           "unit": unit_word})
             if near:
@@ -240,36 +216,34 @@ def value_devsite(subject: dict, structures: list[str], as_of: str | None = None
                     w.append("No transfer size was given, so all unused buildable SF on the lot was valued.")
                 if qty <= 0:
                     w.append("The lot shows no unused buildable SF, so there are no air rights to value. Tell us the SF if that is wrong.")
-            else:
-                unit = "per_year"
             if not near:
                 w.append(f"No real {LABEL[s].lower()} deals within 1 mile in the last 2 years, so this leans on the calibrated multiple.")
         value = per_unit * qty
         steps.append({"key": "qty", "label": qty_label, "value": round(qty), "unit": "SF",
                       "note": {"zoning": "Lot area x max FAR from the zoning tables.", "seller": "As you told us.",
                                "unused": "Buildable SF minus the floor area already built."}[qty_src]})
-        steps.append({"key": "result", "label": "Year-1 ground rent" if unit == "per_year" else "Value", "value": round(value),
-                      "unit": "$/yr" if unit == "per_year" else "$"})
-        band = _band(fee_spread, s, len(near))
-        confidence = max(0.05, min(0.95, 1 - band * 1.1 - min(med_km, 5) * 0.04 - (0.15 if len(chosen) < 5 else 0)
+        steps.append({"key": "result", "label": "Total value of the lease" if s == "ground_lease" else "Value", "value": round(value), "unit": "$"})
+        band = _band(f["half_width"], s, len(near))
+        confidence = max(0.05, min(0.95, 1 - band * 1.1 - min(med_km, 5) * 0.04 - (0.15 if len(chosen) < 4 else 0)
                                        - (0.1 if s != "fee" and msrc["kind"] != "nta" else 0)))
         out.append({
-            "structure": s, "label": LABEL[s], "unit": unit, "base_ppbsf": round(f["base"], 2), "nta_multiple": f["nta_multiple"],
+            "structure": s, "label": LABEL[s], "unit": unit, "base_ppbsf": round(f["fee_ppbsf"], 2), "nta_multiple": 1.0,
             "structure_factor": round(mult, 4), "sway": round(sway, 4), "value": round(value),
-            "value_low": round(value * math.exp(-band)), "value_high": round(value * math.exp(band)),
+            "value_low": round(value * math.exp(-band)), "value_high": round(min(value * math.exp(band), *([f["fee_ppbsf"] * bsf * math.exp(f["half_width"])] if s == "ground_lease" else []), math.inf)),
             "confidence": round(confidence, 2), "comps": chosen,
-            "versions": {"engine": "devsite-v2", **meta},
+            "versions": {"engine": "devsite-v3", **meta},
             "explanation": {
-                "formula": {"fee": "comps $/BSF x buildable SF",
+                "formula": {"fee": "weighted average of the adjusted comps' $/BSF x buildable SF",
                             "air_rights": "land $/BSF x air rights multiple x (1 + sway) x rights SF",
                             "ground_lease": "land $/BSF x ground lease multiple x (1 + sway) x buildable SF"}[s],
                 "steps": steps, "fee_ppbsf": round(f["fee_ppbsf"], 2), "bsf": bsf, "quantity_sf": round(qty),
-                "quantity_source": qty_src, "multiple_source": msrc, "spread_log": round(fee_spread, 3), "band_log": round(band, 3),
+                "quantity_source": qty_src, "multiple_source": msrc, "spread_log": round(f["spread"] or 0, 3), "band_log": round(band, 3),
                 "median_comp_km": med_km, "warnings": w, "window_years": meta["window_years"],
                 "structure_comps": [{k: r.get(k) for k in ("id", "address", "bbl", "nta_code", "deal_date", "price", "sf", "price_per_sf",
                                                            "comp_metric_value", "comp_metric_sf", "implied_multiple", "metric_per_sf", "weight_share", "fit_weight",
                                                            "distance_km", "lat", "lon")}
                                     | {"deal_date": str(r["deal_date"])} for r in near],
-                "structure_comps_used": len(near)},
+                "structure_comps_used": len(near),
+                **({"lease_rent": {**params.setting("lease_rent"), "first_year": round(first_year_rent(value))}} if s == "ground_lease" else {})},
         })
     return out

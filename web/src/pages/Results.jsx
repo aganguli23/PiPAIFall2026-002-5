@@ -1,20 +1,21 @@
 // Results for one property, in tabs at the top instead of one long page (2026-12-14): Your options (land sale, ground lease
 // and air rights side by side with the asking-price verdict, then the headline value, range, warnings and the PDF), Value
-// history (the quarterly value since 2019), Who to call, How we got here (every step's real number), Comps (map + table,
+// history (the value every quarter since 2014), Who to call, How we got here (every step's real number), Comps (map + table,
 // editable), Nearby deals (ground lease and air rights only) and Your lot. The open tab is kept in ?tab= so a refresh, a
 // shared link or a re-value after editing comps opens on the same tab. Referrals and the forecast stay hidden.
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import L from "leaflet";
 import { api, label, money, num } from "../api.js";
-import { atFar, dropImpact } from "../valuemath.js";
+import { dropImpact } from "../valuemath.js";
 import History from "./History.jsx";
 import Professionals from "./Professionals.jsx";
 
 const KIND = { fee: "Land sale", air_rights: "Air rights", ground_lease: "Ground lease" };
-const OPTION = { fee: ["Sell the land", "One payment, you give up the lot"], ground_lease: ["Ground lease it", "Keep the lot, collect rent every year"],
+const OPTION = { fee: ["Sell the land", "One payment, you give up the lot"], ground_lease: ["Ground lease it", "Total value of the rent, and you keep the land"],
   air_rights: ["Sell air rights", "Keep the lot and its building, sell unused SF"] };
 const ORDER = ["fee", "ground_lease", "air_rights"];
+const START = "Starting point";   // ground leases and air rights: the number opens a negotiation, terms decide the rest
 const NONE = [];     // one shared empty list, so the comp map is not rebuilt on every render
 const BAND = 0.15;   // asking within 15% of the estimate is in line with the market (same rule as the /api/value endpoint)
 function verdict(estimate, asking) {
@@ -28,12 +29,32 @@ function Verdict({ v }) {
   return <span className={"verdict " + v.cls}>{v.word} ({v.gap > 0 ? "+" : ""}{Math.round(v.gap * 100)}%)</span>;
 }
 
-function Options({ sibs, vid, asking, where }) {
+// The number everything else rests on: what the land is worth per buildable SF, from real sales.
+function LandValue({ ppbsf, fee, bsf, comps, where, asking }) {
+  if (!ppbsf || !bsf) return null;
+  const ask = asking?.fee ? asking.fee / bsf : null;
+  return (
+    <section className="card land">
+      <div className="muted small">Your land value{where ? ` · ${where}` : ""}</div>
+      <div className="landvalue">{money(ppbsf)}<span> per buildable SF</span></div>
+      {fee && <div className="muted">Likely range {money(fee.value_low / bsf)} to {money(fee.value_high / bsf)} per buildable SF{" "}
+        {fee.confidence != null && <Confidence c={fee.confidence} />}</div>}
+      <div className="landmath">{money(ppbsf)} <i>×</i> {num(bsf)} buildable SF <i>=</i> <b>{money(fee ? fee.value : ppbsf * bsf)}</b></div>
+      {ask && <div className="small">Your asking price is {money(ask)} per buildable SF. <Verdict v={verdict(ppbsf, ask)} /></div>}
+      <p className="muted small">This is the number to anchor on. It comes from {comps ? `${comps} ` : ""}real sales of similar sites, adjusted to yours, by a model tested on
+        2,978 past sales it had not seen. Any deal for this site, whether a sale, a ground lease or air rights, starts from it.</p>
+    </section>
+  );
+}
+
+function Options({ sibs, vid, asking, ppbsf }) {
   const by = Object.fromEntries(sibs.map((t) => [t.structure || t.engine, t]));
   const fee = by.fee?.value, gl = by.ground_lease?.value, ar = by.air_rights?.value;
   return (
     <section className="card">
-      <h3>Your options{where ? ` for ${where}` : ""}</h3>
+      <h3>What that means for each kind of deal</h3>
+      <p className="muted small">All three are worked out from the {ppbsf ? `${money(ppbsf)} per buildable SF` : "land value"} above. Ground leases and air rights depend heavily on the terms you
+        negotiate, so treat those two as a place to start and not as a price.</p>
       <div className="options">
         {[...sibs].sort((a, b) => ORDER.indexOf(a.structure) - ORDER.indexOf(b.structure)).map((t) => {
           const k = t.structure || t.engine;
@@ -41,12 +62,14 @@ function Options({ sibs, vid, asking, where }) {
           const per = t.unit === "per_year" ? "/yr" : "";
           const none = k === "air_rights" && !Number(t.value);
           return (
-            <Link key={t.id} to={`/results/${t.id}`} className={"option" + (String(t.id) === String(vid) ? " on" : "")}>
-              <div className="otitle">{title}</div>
+            <Link key={t.id} to={`/results/${t.id}`} className={"option" + (k === "fee" ? " main" : " soft") + (String(t.id) === String(vid) ? " on" : "")}>
+              <div className="otitle">{title}{k !== "fee" && !none && <span className="starttag">{START}</span>}</div>
               <div className="muted small">{sub}</div>
               {none ? <div className="ovalue muted">No unused SF</div> : <>
-                <div className="ovalue">{money(t.value)}{per}</div>
-                <div className="muted small">{money(t.value_low)} to {money(t.value_high)}{per}</div>
+                <div className="ovalue">{k === "fee" ? "" : "About "}{money(k === "fee" ? t.value : rough(t.value))}{per}</div>
+                <div className="muted small">{money(k === "fee" ? t.value_low : rough(t.value_low))} to {money(k === "fee" ? t.value_high : rough(t.value_high))}{per}</div>
+                {k === "ground_lease" && fee && !per ? <div className="muted small">{Math.round((t.value / fee) * 100)}% of land value</div> : null}
+                {k === "air_rights" && ppbsf && t.quantity_sf > 0 ? <div className="muted small">{Math.round((t.value / t.quantity_sf / ppbsf) * 100)}% of land $/BSF, {num(t.quantity_sf)} SF</div> : null}
                 <Verdict v={verdict(Number(t.value), asking?.[k])} />
               </>}
             </Link>
@@ -54,8 +77,10 @@ function Options({ sibs, vid, asking, where }) {
         })}
       </div>
       <ul className="compare small">
-        {fee && gl ? <li>A ground lease pays about {money(gl)} a year, {num((gl / fee) * 100, 1)}% of the land sale price. That is
-          about {Math.round(fee / gl)} years of rent, before increases, to equal selling today, and you keep the land.</li> : null}
+        {fee && gl ? (by.ground_lease.unit === "per_year"
+          ? <li>A ground lease pays about {money(gl)} a year, {num((gl / fee) * 100, 1)}% of the land sale price, and you keep the land.</li>
+          : <li>All the rent from a ground lease is worth about {money(gl)} today, {Math.round((gl / fee) * 100)}% of a land sale. You also get the land back
+            when the lease ends, which is not counted here.</li>) : null}
         {fee && ar ? <li>Selling the unused air rights brings about {Math.round((ar / fee) * 100)}% of a full land sale while you keep
           the lot and what is on it.</li> : null}
         {fee && by.air_rights && !ar ? <li>The lot is already built to its zoning limit, so it has no unused air rights to sell.
@@ -64,6 +89,28 @@ function Options({ sibs, vid, asking, where }) {
     </section>
   );
 }
+
+// What rent could start at for a given lease total. Only an illustration: the seller can change every assumption.
+function LeaseRent({ total, start }) {
+  const [a, setA] = useState({ years: start.years, growth: start.growth * 100, rate: +(start.rate * 100).toFixed(2) });
+  const n = Number(a.years), g = Number(a.growth) / 100, r = Number(a.rate) / 100;
+  const ok = n > 0 && n <= 200 && r > 0 && r < 0.3 && g >= 0 && g < 0.3;
+  const rent = !ok ? null : Math.abs(r - g) < 1e-9 ? (total / n) * (1 + r) : (total * (r - g)) / (1 - ((1 + g) / (1 + r)) ** n);
+  const box = (k, text, step) => (
+    <label className="inline small">{text}
+      <input type="number" step={step} min="0" value={a[k]} onChange={(x) => setA({ ...a, [k]: x.target.value })} style={{ width: 80 }} />
+    </label>);
+  return (
+    <div className="askcheck">
+      <p className="muted small">This is what all the rent over the lease is worth today. You also get the land back at the end, which is not included.</p>
+      <p className="small">Example: rent could start near <b>{rent ? `${money(rent)} a year` : "–"}</b> with these terms. Change them to match yours.</p>
+      {box("years", "Lease length, years", 1)} {box("growth", "Yearly increase, %", 0.25)} {box("rate", "Discount rate, %", 0.25)}
+    </div>
+  );
+}
+
+// starting points are shown to two or three figures: more digits would promise precision they do not have
+const rough = (v) => { const n = Number(v); if (!n) return 0; const p = 10 ** (Math.floor(Math.log10(n)) - 2); return Math.round(n / p) * p; };
 
 // A $0 value says why, and points to the options that do have a value (2026-12-14).
 function Zero({ v, s, sibs }) {
@@ -77,41 +124,9 @@ function Zero({ v, s, sibs }) {
       <p>{why}</p>
       {v.structure === "air_rights" && <p className="muted small">If you know of SF you can sell (for example from a zoning bonus), enter it in a detailed valuation.</p>}
       {others.length > 0 && <p className="small">Instead: {others.map((t, i) => (
-        <span key={t.id}>{i ? " or " : ""}<Link to={`/results/${t.id}`}>{KIND[t.structure] || label(t.structure)} {fmtUnit(t.value, t.unit)}</Link></span>
+        <span key={t.id}>{i ? " or " : ""}<Link to={`/results/${t.id}`}>{KIND[t.structure] || label(t.structure)} {t.structure === "fee" ? money(t.value) : `about ${money(rough(t.value))}${t.unit === "per_year" ? "/yr" : ""}`}</Link></span>
       ))}.</p>}
     </div>
-  );
-}
-
-// What if the lot could be built bigger (a rezoning, a bonus) or was capped lower? Holds today's prices per SF (2026-12-14).
-function WhatIf({ sibs, s, rightsSf }) {
-  const far0 = Number(s.lotarea) && Number(s.bsf) ? Math.round((Number(s.bsf) / Number(s.lotarea)) * 100) / 100 : 0;   // so "today" is today's value
-  const [far, setFar] = useState(far0);
-  if (!far0 || !Number(s.lotarea)) return null;
-  const vals = atFar(sibs, s, far, rightsSf);
-  const lo = Math.max(0.5, Math.round(far0 * 5) / 10), hi = Math.round(far0 * 25) / 10;
-  return (
-    <section className="card whatif">
-      <h3>What if the zoning changed?</h3>
-      <label className="small">Max FAR <b>{num(far, 2)}</b>{Math.abs(far - far0) < 0.005 ? " (today)" : ` (today ${num(far0, 2)})`}: {num(Number(s.lotarea) * far)} buildable SF
-        <input type="range" min={lo} max={hi} step="0.1" value={far} onChange={(ev) => setFar(Number(ev.target.value))} aria-label="Max FAR" />
-      </label>
-      <div className="options">
-        {[...sibs].sort((a, b) => ORDER.indexOf(a.structure) - ORDER.indexOf(b.structure)).map((t) => {
-          const k = t.structure || t.engine, x = vals[k], was = Number(t.value) || 0;
-          return (
-            <div key={k} className="option">
-              <div className="otitle">{(OPTION[k] || [label(k)])[0]}</div>
-              <div className="ovalue">{x == null ? "–" : `${money(x)}${t.unit === "per_year" ? "/yr" : ""}`}</div>
-              {x != null && was > 0 && Math.abs(x - was) > 1 && <div className="muted small">{x > was ? "+" : ""}{money(x - was).replace("$-", "-$")} vs today</div>}
-            </div>
-          );
-        })}
-      </div>
-      {far !== far0 && <button className="link small" onClick={() => setFar(far0)}>Back to today&apos;s FAR</button>}
-      <p className="muted small">Keeps today&apos;s land $/BSF, ground rent $/BSF and air rights $/SF and changes only the SF. A real rezoning
-        can also move prices, so treat this as a first look.{rightsSf ? " Air rights stay at the SF you gave us." : ""}</p>
-    </section>
   );
 }
 
@@ -158,7 +173,7 @@ function CompMap({ subject, comps, deals, active }) {
     comps.filter((c) => c.lat).forEach((c, i) => {
       pts.push([c.lat, c.lon]);
       L.circleMarker([c.lat, c.lon], { radius: 6, color: c.included ? "#1f3a5f" : "#999", fillOpacity: 0.7 })
-        .addTo(map).bindTooltip(`Fee comp ${i + 1}: ${money(c.price_per_bsf)}/BSF`);
+        .addTo(map).bindTooltip(`Comp ${i + 1}: ${money(c.price_per_bsf)}/BSF`);
     });
     (deals || []).filter((d) => d.lat).forEach((d, i) => {
       pts.push([d.lat, d.lon]);
@@ -178,7 +193,7 @@ function Confidence({ c }) {
 
 function downloadComps(comps, filename) {
   const columns = ["included", "sale_date", "primary_bbl", "zonedist1", "bldgclass_at_sale", "permit_types",
-    "first_permit_date", "lotfront", "bsf", "sale_price", "price_per_bsf", "weight", "distance_km"];
+    "first_permit_date", "lotfront", "bsf", "sale_price", "price_per_bsf", "normalized_ppbsf", "evidence", "weight", "distance_km"];
   const escape = (value) => `"${String(value ?? "").replaceAll('"', '""')}"`;
   const csv = [columns.join(","), ...comps.map((comp) => columns.map((key) => escape(key === "included" ? (comp[key] ? "yes" : "no") : comp[key])).join(","))].join("\r\n");
   const url = URL.createObjectURL(new Blob(["\ufeff", csv], { type: "text/csv;charset=utf-8" }));
@@ -273,6 +288,8 @@ export default function Results() {
   const removedDeals = e.overrides?.removed_structure || [];
   const isDev = v.engine === "devsite";
   const asking = v.inputs?.asking || {};
+  const feeSib = v.structure === "fee" ? v : (v.siblings || []).find((t) => t.structure === "fee");
+  const soft = isDev && v.structure !== "fee" && unit !== "per_year";      // a starting point, not a price
   const hasOptions = isDev && v.siblings?.length > 1;
   const impact = dropImpact(v.comps || NONE);
   const shownCands = (cands || NONE).filter((c) => (!within || c.distance_km <= within) && (!since || String(c.sale_date).slice(0, 4) >= since));
@@ -301,20 +318,24 @@ export default function Results() {
         <h2>{s.label || s.address}</h2>
         <Tabs tabs={tabs} tab={tab} onPick={pick} />
       </div>
-      {e.overrides && <p className="muted small revalued">Re-valued with your edits: {fmtUnit(v.value, unit)} · <Link to={`/results/${e.overrides.parent_id}${here}`}>see the previous version</Link></p>}
+      {e.overrides && <p className="muted small revalued">Re-valued with your edits: {soft ? `about ${money(rough(v.value))}` : fmtUnit(v.value, unit)} · <Link to={`/results/${e.overrides.parent_id}${here}`}>see the previous version</Link></p>}
       {err && <p className="error">{err}</p>}
 
       <Panel id="overview" tab={tab}>
-        {hasOptions && <Options sibs={v.siblings} vid={vid} asking={asking} where={s.label} />}
-        {isDev && <WhatIf key={vid} sibs={v.siblings?.length ? v.siblings : [v]} s={s} rightsSf={Number(v.inputs?.air_rights_sf) || 0} />}
+        {isDev && <LandValue ppbsf={Number(e.fee_ppbsf)} fee={feeSib} bsf={Number(s.bsf)} comps={(v.comps || []).filter((c) => c.included).length} where={s.label} asking={asking} />}
+        {hasOptions && <Options sibs={v.siblings} vid={vid} asking={asking} ppbsf={Number(e.fee_ppbsf)} />}
         <section className="card result">
-          <div className="value">{fmtUnit(v.value, unit)}</div>
+          <div className="value">{soft && Number(v.value) > 0 ? `About ${money(rough(v.value))}` : fmtUnit(v.value, unit)}{soft && Number(v.value) > 0 && <span className="starttag">{START}</span>}</div>
+          {soft && Number(v.value) > 0 && <p className="small">{v.structure === "ground_lease"
+            ? "Use this to open a negotiation. Lease length, rent increases, upfront payments and who pays taxes can move it a lot."
+            : "Use this to open a negotiation. Who the neighbor is, how badly they need the SF and how it transfers can move it a lot."} The part rooted in data is your land value of <b>{money(e.fee_ppbsf)} per buildable SF</b>.</p>}
           {isDev && !Number(v.value) ? <Zero v={v} s={s} sibs={v.siblings || NONE} /> : (
             <div className="muted">
-              Likely range {fmtUnit(v.value_low, unit)} to {fmtUnit(v.value_high, unit)} {v.confidence != null && <Confidence c={v.confidence} />}
+              Likely range {fmtUnit(soft ? rough(v.value_low) : v.value_low, unit)} to {fmtUnit(soft ? rough(v.value_high) : v.value_high, unit)} {v.confidence != null && <Confidence c={v.confidence} />}
             </div>
           )}
           {unit === "per_year" && <p className="muted small">Year-1 ground rent: what a ground lessee would pay in the first year, before increases.</p>}
+          {e.lease_rent && Number(v.value) > 0 && <LeaseRent total={Number(v.value)} start={e.lease_rent} />}
           {isDev && Number(v.value) > 0 && <AskCheck key={vid} value={Number(v.value)} unit={unit} stored={asking[v.structure]} />}
           {e.warnings?.length > 0 && <div className="warnings">{e.warnings.map((w, i) => <p key={i} className="warn small">{w}</p>)}</div>}
           <div className="actions">
@@ -327,7 +348,7 @@ export default function Results() {
 
       {isDev && (
         <Panel id="history" tab={tab}>
-          <History vid={vid} structure={v.structure || "fee"} unit={unit} asking={asking[v.structure]} />
+          <History vid={vid} structure={v.structure || "fee"} unit={unit} asking={asking[v.structure]} askingLand={asking.fee && s.bsf ? asking.fee / s.bsf : null} />
         </Panel>
       )}
 
@@ -362,13 +383,13 @@ export default function Results() {
           <section className="card">
             <h3>Comparable development sites</h3>
             <p className="muted small">
-              Sales from the 2 years before this valuation where a new building or demolition permit was filed after the sale, with similar
-              frontage. Uncheck one to drop it and re-value, or add another nearby. Your edits help train the comp picker.
+              The 4 to 8 commercial site sales most like yours, all in your borough and never more than 5 km away, with a new building or demolition permit filed within 2 years after the sale. One
+              and two family homes are left out. Each price is adjusted part of the way for how your site differs. Evidence (0 to 100) is how well a sale's price holds up against its own facts and the sales around it, learned from past sales. Uncheck one to drop it and re-value, or add another nearby.
             </p>
             <CompMap subject={s} comps={v.comps || NONE} deals={v.structure !== "fee" ? deals : NONE} active={tab === "comps"} />
             <div className="table-wrap">
               <table>
-                <thead><tr><th>Use</th><th>Sold</th><th>Lot</th><th>What was there</th><th>Permit</th><th>Frontage</th><th>Buildable SF</th><th>Price</th><th>$/BSF</th><th>Weight</th>
+                <thead><tr><th>Use</th><th>Sold</th><th>Lot</th><th>What was there</th><th>Permit</th><th>Frontage</th><th>Buildable SF</th><th>Price</th><th>$/BSF</th><th title="Moved part of the way for how your site differs from this one">Adjusted $/BSF</th><th title="How far this price can be trusted as evidence for your site: 100 is best">Evidence</th><th>Weight</th>
                   <th title="How much the land value would move if you dropped only this comp, before another sale takes its place">If dropped</th><th>Distance</th></tr></thead>
                 <tbody>
                   {(v.comps || []).map((c) => (
@@ -377,8 +398,8 @@ export default function Results() {
                       <td>{c.sale_date}</td><td>{c.primary_bbl}{c.lots_in_sale > 1 ? ` +${c.lots_in_sale - 1}` : ""}<div className="muted small">{c.zonedist1}</div></td>
                       <td className="small">{cls(c.bldgclass_at_sale)}</td>
                       <td className="small">{(c.permit_types || "").replace("DM", "Demolition").replace("NB", "New building").replace(",", ", ")}<div className="muted small">{c.first_permit_date}</div></td>
-                      <td>{num(c.lotfront)} ft</td><td>{num(c.bsf)}</td><td>{money(c.sale_price)}</td><td><b>{money(c.price_per_bsf)}</b></td>
-                      <td>{c.weight != null ? Math.round(c.weight * 100) + "%" : "–"}</td>
+                      <td>{num(c.lotfront)} ft</td><td>{num(c.bsf)}</td><td>{money(c.sale_price)}</td><td>{money(c.price_per_bsf)}</td><td><b>{money(c.normalized_ppbsf ?? c.price_per_bsf)}</b></td>
+                      <td>{c.evidence ?? "–"}</td><td>{c.weight != null ? Math.round(c.weight * 100) + "%" : "–"}</td>
                       <td><Pull x={impact[c.sale_id]} /></td><td>{num(c.distance_km, 2)} km</td>
                     </tr>
                   ))}
@@ -422,7 +443,7 @@ export default function Results() {
             ) : (
               <div className="table-wrap">
                 <table>
-                  <thead><tr><th>Use</th><th>Address</th><th>Date</th><th>{v.structure === "air_rights" ? "Price" : "Year-1 rent"}</th><th>{v.structure === "air_rights" ? "Rights SF" : "Lot BSF"}</th><th>{v.structure === "air_rights" ? "$/rights SF" : "Rent $/BSF"}</th><th>Weight</th><th>Distance</th></tr></thead>
+                  <thead><tr><th>Use</th><th>Address</th><th>Date</th><th>{v.structure === "air_rights" ? "Price" : "Lease total"}</th><th>{v.structure === "air_rights" ? "Rights SF" : "Lot BSF"}</th><th>{v.structure === "air_rights" ? "$/rights SF" : "$/BSF"}</th><th>Weight</th><th>Distance</th></tr></thead>
                   <tbody>
                     {deals.map((d) => (
                       <tr key={d.id}>

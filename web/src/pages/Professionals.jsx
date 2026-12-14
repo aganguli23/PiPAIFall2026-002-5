@@ -1,4 +1,4 @@
-// "Get a professional opinion": who to call next. Three brokers who just sold development sites like this one (ask them
+// "Get a professional opinion": who to call next. Three brokers ranked for this site by their own sales (ask them
 // for a full consultation or an opinion of value), three appraisal firms that fit what is being valued, and three
 // environmental firms matched to this lot's own flags (E-designation, nearby cleanups, existing building, zoning).
 import { useEffect, useState } from "react";
@@ -23,6 +23,24 @@ function Firm({ f }) {
   );
 }
 
+// One broker: why this firm, then its most similar sale as the proof.
+function Broker({ b, n, onOpen }) {
+  return (
+    <li className={"pro" + (b.sponsored ? " sponsored" : "")}>
+      <div className="pro-head"><b>{n ? `${n}. ` : ""}{b.broker_firm}</b>
+        {b.sponsored ? <span className="starttag">Sponsored</span> : b.partner && <span className="starttag">Lotwise partner</span>}</div>
+      <div className="small">{b.why}.</div>
+      <div className="muted small">Most like yours: {b.address}{b.neighborhood ? `, ${b.neighborhood}` : ""}, sold for {money(b.sale_price)}. {b.reason}.
+        {b.named_brokers ? ` Brokers: ${b.named_brokers.split(/\s*;\s*/).slice(0, 3).join(", ")}.` : ""}
+        {b.firm_then ? ` Sold as ${b.firm_then}, now part of ${b.broker_firm}.` : ""}</div>
+      <div className="pro-links small">
+        {b.website && <a href={b.website} target="_blank" rel="noreferrer" onClick={() => onOpen(b.broker_firm)}>Website</a>}
+        <a href={b.source_url} target="_blank" rel="noreferrer">Source: {host(b.source_url)}</a>
+      </div>
+    </li>
+  );
+}
+
 export default function Professionals({ vid }) {
   const [d, setD] = useState(null);
   const [err, setErr] = useState("");
@@ -30,6 +48,8 @@ export default function Professionals({ vid }) {
     setD(null);
     api.get(`/valuations/${vid}/professionals`).then(setD).catch((x) => setErr(x.message || "Could not load recommendations."));
   }, [vid]);
+
+  const opened = (firm) => api.post(`/valuations/${vid}/broker-click`, { firm }).catch(() => {});
 
   return (
     <section className="card">
@@ -42,17 +62,11 @@ export default function Professionals({ vid }) {
       {d && (
         <div className="pros">
           <div>
-            <h4>Brokers who just sold sites like yours</h4>
+            <h4>Brokers who sold sites like yours</h4>
             {d.brokers.length === 0 ? <p className="muted small">No announced sales near this lot yet.</p> : (
               <ul className="pro-list">
-                {d.brokers.map((b, i) => (
-                  <li key={i} className="pro">
-                    <div className="pro-head"><b>{b.broker_firm}</b><span className="muted small">{b.named_brokers}</span></div>
-                    <div className="small">Sold {b.address}{b.neighborhood ? `, ${b.neighborhood}` : ""}
-                      {b.sale_price ? ` for ${money(b.sale_price)}` : ""}.</div>
-                    <div className="muted small">{b.reason}. <a href={b.source_url} target="_blank" rel="noreferrer">{host(b.source_url)}</a></div>
-                  </li>
-                ))}
+                {d.brokers.map((b, i) => <Broker key={b.broker_firm} b={b} n={i + 1} onOpen={opened} />)}
+                {d.sponsored && <Broker b={d.sponsored} onOpen={opened} />}
               </ul>
             )}
             {d.brokers.length > 0 && <p className="small tip-line">Ask them for a full consultation or a broker opinion of value on your site.</p>}
@@ -74,8 +88,9 @@ export default function Professionals({ vid }) {
           </div>
         </div>
       )}
-      <p className="muted small">Brokers come from public sale announcements (press releases and news). Appraisal and environmental firms come
-        from our research of their public work. Lotwise is not paid for these recommendations.</p>
+      <p className="muted small">Brokers are ranked by their announced site sales: how close, how similar and how recent. Nobody can pay to change that
+        order. {d?.sponsored || d?.brokers?.some((b) => b.partner) ? "Firms marked Sponsored or Lotwise partner pay Lotwise." : "No firm on this page pays Lotwise."} Appraisal and
+        environmental firms come from our research of their public work.</p>
     </section>
   );
 }

@@ -16,7 +16,7 @@ PLUTO_FIELDS = ("bbl,address,borough,zonedist1,zonedist2,overlay1,overlay2,spdis
 # The lot profile (comp picker PCA) reads more PLUTO fields; fetch the union so a live subject can be profiled.
 _LP_FIELDS = ("bbl,borocode,cd,ct2010,bct2020,council,schooldist,policeprct,zipcode,zonedist1,zonedist2,zonedist3,zonedist4,"
               "overlay1,overlay2,spdist1,spdist2,spdist3,ltdheight,splitzone,easements,ownertype,lotarea,lotfront,lotdepth,"
-              "irrlotcode,lottype,assessland,histdist,landmark,residfar,commfar,facilfar,affresfar,mnffar,edesignum,"
+              "irrlotcode,lottype,assessland,assesstot,unitsres,histdist,landmark,residfar,commfar,facilfar,affresfar,mnffar,edesignum,"
               "firm07_flag,pfirm15_flag,mih_opt1,mih_opt2,mih_opt3,mih_opt4,transitzone,latitude,longitude,xcoord,ycoord")
 PLUTO_FIELDS = ",".join(dict.fromkeys(PLUTO_FIELDS.split(",") + _LP_FIELDS.split(",")))
 
@@ -39,7 +39,7 @@ def geocode(text: str) -> dict | None:
 
 def pluto(bbl: str) -> dict | None:
     hit = db.one("SELECT data FROM lots_cache WHERE bbl = %s AND fetched_at > now() - interval '30 days'", (bbl,))
-    if hit and ("ycoord" in hit["data"] or "xcoord" in hit["data"]):   # rows cached before the lot-profile fields are refetched
+    if hit and "assesstot" in hit["data"]:   # rows cached before the valuation fields were added are refetched
         return hit["data"]
     r = httpx.get(f"{SOCRATA}/64uk-42ks.json", params={"$select": PLUTO_FIELDS, "$where": f"bbl='{bbl}'"},
                   headers=_headers(), timeout=20)
@@ -51,6 +51,23 @@ def pluto(bbl: str) -> dict | None:
     db.run("""INSERT INTO lots_cache (bbl, data) VALUES (%s, %s)
               ON CONFLICT (bbl) DO UPDATE SET data = EXCLUDED.data, fetched_at = now()""", (bbl, db.J(data)))
     return data
+
+
+def warm_lots(bbls) -> int:
+    """Fetch many lots in a few batched requests before any loop that calls pluto() on each (one at a time is 3 to 6 s a lot when the
+    city's server is slow). Returns how many were fetched."""
+    want = sorted({str(b) for b in bbls if b})
+    have = {r["bbl"] for r in db.all("SELECT bbl FROM lots_cache WHERE bbl = ANY(%s) AND data ? 'assesstot' AND fetched_at > now() - interval '30 days'", (want,))}
+    todo, n = [b for b in want if b not in have], 0
+    for i in range(0, len(todo), 100):
+        r = httpx.get(f"{SOCRATA}/64uk-42ks.json", headers=_headers(), timeout=90,
+                      params={"$select": PLUTO_FIELDS, "$where": "bbl in(" + ",".join(f"'{b}'" for b in todo[i:i + 100]) + ")", "$limit": 1000})
+        r.raise_for_status()
+        for row in r.json():
+            db.run("""INSERT INTO lots_cache (bbl, data) VALUES (%s, %s)
+                      ON CONFLICT (bbl) DO UPDATE SET data = EXCLUDED.data, fetched_at = now()""", (str(row["bbl"]).split(".")[0], db.J(row)))
+            n += 1
+    return n
 
 
 def nta_for_point(lat: float, lon: float) -> dict | None:
@@ -113,20 +130,28 @@ def resolve_subject(address: str, extra_lots: list[str] | None = None, bbl: str 
     lot = pluto(g["bbl"]) or {}
     far = far_for(lot.get("zonedist1"))
     lotarea = float(lot.get("lotarea") or 0)
+    rows = [lot]
     lots = [{"bbl": g["bbl"], "lotarea": lotarea, "zonedist1": lot.get("zonedist1"), "far": far, "lotfront": lot.get("lotfront")}]
     for extra in extra_lots or []:
         eg = geocode(extra) if not str(extra).isdigit() else {"bbl": str(extra)}
         if eg and eg.get("bbl"):
             el = pluto(eg["bbl"]) or {}
+            rows.append(el)
             lots.append({"bbl": eg["bbl"], "lotarea": float(el.get("lotarea") or 0), "zonedist1": el.get("zonedist1"),
                          "far": far_for(el.get("zonedist1")), "lotfront": el.get("lotfront")})
     bsf = sum(l["lotarea"] * float((l["far"] or {}).get("max_far_narrow") or 0) for l in lots)
     bsf_qah = sum(l["lotarea"] * float((l["far"] or {}).get("max_far_qah_narrow") or (l["far"] or {}).get("max_far_narrow") or 0)
                   for l in lots)
-    nta = nta_for_point(g["lat"], g["lon"]) or {}
+    nta = lot.get("_nta")                              # a lot never changes neighborhood: looked up once, then kept with the lot
+    if not nta:
+        nta = nta_for_point(g["lat"], g["lon"]) or {}
+        if nta:
+            db.run("UPDATE lots_cache SET data = data || %s WHERE bbl = %s RETURNING bbl", (db.J({"_nta": nta}), g["bbl"]))
+    from .engines import land
+    facts = land.lot_facts([r for r in rows if r], bsf, bsf_qah)
     mih = any(str(lot.get(k, "")).lower() == "true" for k in ("mih_opt1", "mih_opt2", "mih_opt3"))
     return {
-        "pluto": lot or None,
+        "pluto": lot or None, "facts": facts,
         "ok": True, "label": g["label"], "bbl": g["bbl"], "lat": g["lat"], "lon": g["lon"],
         "borough": g.get("borough"), "nta_code": nta.get("nta_code"), "nta_name": nta.get("nta_name"),
         "lotarea": sum(l["lotarea"] for l in lots), "lotfront": sum(float(l.get("lotfront") or 0) for l in lots) or None, "lots": [{k: v for k, v in l.items() if k != "far"} for l in lots],

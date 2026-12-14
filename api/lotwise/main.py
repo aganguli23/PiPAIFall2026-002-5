@@ -60,4 +60,5 @@ if DIST.exists():
     @app.get(BASE_PATH + "/{path:path}")
     def spa(path: str):
         f = DIST / path
+        f = f / "index.html" if path and f.is_dir() else f          # the standalone landing page at /welcome/
         return FileResponse(f if path and f.is_file() else DIST / "index.html")

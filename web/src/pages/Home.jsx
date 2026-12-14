@@ -4,22 +4,6 @@ import { api, money } from "../api.js";
 import { useUser } from "../App.jsx";
 import QuickValue from "./QuickValue.jsx";
 
-// A lot valued before this quarter began gets re-checked against today's sales: a move of 10% or more shows on its row.
-const quarterStart = () => { const d = new Date(); return new Date(d.getFullYear(), Math.floor(d.getMonth() / 3) * 3, 1); };
-
-function Moved({ id }) {
-  const [m, setM] = useState(null);
-  useEffect(() => { api.get(`/valuations/${id}/today`).then(setM).catch(() => {}); }, [id]);
-  if (!m?.alert) return null;
-  const p = Math.round(m.change * 100);
-  return (
-    <Link to={`/results/${id}?tab=history`} className={"moved " + (p > 0 ? "up" : "down")} onClick={(e) => e.stopPropagation()}
-      title={`Valued ${money(m.valued)} on ${m.valued_on}; today ${money(m.today.value)}`}>
-      {p > 0 ? "Up" : "Down"} {Math.abs(p)}% since you valued it: {money(m.today.value)} today
-    </Link>
-  );
-}
-
 export default function Home() {
   const [rows, setRows] = useState([]);
   const [busy, setBusy] = useState(false);
@@ -98,18 +82,18 @@ export default function Home() {
         {rows.length === 0 ? <p className="muted">None yet. Enter a lot above: it takes a few seconds.</p> : (
           <div className="table-wrap">
             <table>
-              <thead><tr>{groups.length > 1 && <th aria-label="Compare"></th>}<th>Property</th><th>Land sale</th><th>Air rights</th><th>Ground rent</th><th>Income value</th><th>Date</th></tr></thead>
+              <thead><tr>{groups.length > 1 && <th aria-label="Compare"></th>}<th>Property</th><th>Land $/BSF</th><th>Land sale</th><th>Air rights (start)</th><th>Ground lease (start)</th><th>Income value</th><th>Date</th></tr></thead>
               <tbody>
                 {groups.map((g) => (
                   <tr key={g.key} className="rowlink" onClick={() => nav(`/results/${g.first}`)}>
                     {groups.length > 1 && <td onClick={(e) => e.stopPropagation()}>
                       <input type="checkbox" aria-label={`Compare ${g.label || "this lot"}`} checked={pick.includes(g.first)} onChange={() => toggle(g.first)} /></td>}
-                    <td><Link to={`/results/${g.first}`} onClick={(e) => e.stopPropagation()}>{g.label || "–"}</Link>
-                      {g.by.fee && new Date(g.date) < quarterStart() && <div><Moved id={g.by.fee.id} /></div>}</td>
+                    <td><Link to={`/results/${g.first}`} onClick={(e) => e.stopPropagation()}>{g.label || "–"}</Link></td>
+                    <td><b>{(() => { const p = Object.values(g.by).map((r) => Number(r.fee_ppbsf)).find((x) => x > 0); return p ? money(p) : "–"; })()}</b></td>
                     {["fee", "air_rights", "ground_lease", "fundamental"].map((k) => (
                       <td key={k}>{g.by[k] ? (
                         <Link to={`/results/${g.by[k].id}`} onClick={(e) => e.stopPropagation()}>
-                          {money(g.by[k].value)}{k === "ground_lease" ? "/yr" : ""}
+                          {money(g.by[k].value)}{g.by[k].unit === "per_year" ? "/yr" : ""}
                         </Link>) : <span className="muted">–</span>}</td>
                     ))}
                     <td>{new Date(g.date).toLocaleDateString()}</td>

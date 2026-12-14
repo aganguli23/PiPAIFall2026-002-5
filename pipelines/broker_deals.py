@@ -10,7 +10,7 @@ Steps (all on the Mac; the table is migrated to the e2-micro with deploy/migrate
   geocode   address -> BBL, lat/lon (NYC GeoSearch) -> NTA; computes $/BSF where price and buildable SF are both given
   dedupe    the same sale reported by several sources keeps one usable row
 
-    From the repo root: PYTHONPATH=api python pipelines/broker_deals.py --steps seed,discover,extract,geocode,dedupe
+  cd lotwise/final/api && PYTHONPATH=. ../models/.venv/bin/python ../pipelines/broker_deals.py --steps seed,discover,extract,geocode,dedupe
 Polite by design: an honest user agent, robots.txt checked per URL, 3 s between requests to the same host."""
 import argparse
 import csv
@@ -276,6 +276,8 @@ def extract_one(kind: str, r: dict):
 
 
 def clean_date(s) -> str | None:
+    if isinstance(s, date):                   # rows read back from the table hold real dates
+        return s.isoformat()
     if not isinstance(s, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", s):
         return None
     try:

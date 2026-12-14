@@ -1,3 +1,6 @@
+"""broker_deals.py: prices, dates, duplicates and robots.txt. From lotwise/final: PYTHONPATH=api:. models/.venv/bin/python -m pytest -q tests/test_broker_deals.py"""
+from datetime import date
+
 import httpx
 import pytest
 
@@ -32,6 +35,8 @@ def test_same_transaction_distinguishes_distinct_sales_on_same_site():
     assert deals.same_transaction(first, repeated_report)
     assert not deals.same_transaction(first, later_sale)
     assert not deals.same_transaction(first, different_price)
+    as_read = [{**r, "announced": date.fromisoformat(r["announced"])} for r in (first, repeated_report, later_sale)]      # the table returns dates, not text
+    assert deals.same_transaction(as_read[0], as_read[1]) and not deals.same_transaction(as_read[0], as_read[2])
 
 
 def test_allowed_fails_closed_when_robots_cannot_be_checked(monkeypatch):

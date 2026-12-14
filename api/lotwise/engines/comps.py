@@ -48,7 +48,7 @@ def subject_borough(subject: dict) -> str | None:
 
 
 def candidates(subject: dict, as_of: str | None = None, min_n: int = 30, exclude_bbl: str | None = None,
-               years: float | None = None, frontage_widen: int = 0, wide: bool = False) -> list[dict]:
+               years: float | None = None, frontage_widen: int = 0, wide: bool = False, with_features: bool = True) -> list[dict]:
     """Development-site sales usable as comps on `as_of`: sold before it (and within `years`), with an NB or DM permit
     filed on the lot between the sale and `as_of`, frontage inside the band, not a 3 SD outlier, in the subject's borough.
     The search box grows 0.015 -> 0.03 -> 0.06 degrees (about 5 km) until it holds min_n rows; `wide` (the last resort,
@@ -63,7 +63,7 @@ def candidates(subject: dict, as_of: str | None = None, min_n: int = 30, exclude
         rows = db.all("""SELECT s.sale_id, s.sale_date, s.nta_code, s.borough_name, s.primary_bbl, s.zonedist1, s.zoning_family,
                                 s.sale_price, s.land_sf, s.bsf, s.max_far, s.price_per_bsf, s.mih, s.lots_in_sale, s.lotfront,
                                 s.first_permit_date, s.permit_types, s.bldgclass_at_sale,
-                                s.subway_dist_m, s.dob_nb_filings, s.lat, s.lon, f.ped_count
+                                s.subway_dist_m, s.dob_nb_filings, s.lat, s.lon, s.l_asis, s.l_city, s.l_fund, s.built_ratio, f.ped_count
                          FROM dev_site_sales s LEFT JOIN comp_features f USING (sale_id)
                          WHERE s.usable_for_model AND NOT s.ppbsf_outlier AND s.lat IS NOT NULL
                            AND s.lat BETWEEN %s AND %s AND s.lon BETWEEN %s AND %s
@@ -76,6 +76,8 @@ def candidates(subject: dict, as_of: str | None = None, min_n: int = 30, exclude
                        exclude_bbl, exclude_bbl, boro, boro))
         if len(rows) >= min_n:
             break
+    if not with_features:
+        return rows
     as_of_d = date.fromisoformat(as_of)
     enrich(subject, rows, as_of)
     for r in rows:

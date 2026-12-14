@@ -183,9 +183,9 @@ def store_devsite(user_id: int, sid: int | None, inputs: dict, subject: dict, r:
                 r["confidence"], db.J(r["versions"]), db.J({**r["explanation"], "unit": r.get("unit", "total"), "label": r.get("label")})))
     for i, c in enumerate(r["comps"], 1):
         db.run("""INSERT INTO valuation_comps (valuation_id, sale_id, rank, score, distance_km, comp_ppbsf, normalized_ppbsf,
-                  weight, reason) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+                  weight, reason, evidence) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
                (v["id"], c["sale_id"], i, round(c["score"], 4), c["distance_km"], c["comp_ppbsf"],
-                round(c["normalized_ppbsf"], 2), round(c["weight"], 4), c["reason"]))
+                round(c["normalized_ppbsf"], 2), round(c["weight"], 4), c["reason"], c.get("evidence")))
     return v["id"]
 
 
