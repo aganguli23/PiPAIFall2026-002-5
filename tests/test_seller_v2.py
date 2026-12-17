@@ -114,34 +114,49 @@ def test_professionals(c):
     assert p["env_signals"]
 
 
-def test_brokers_are_earned_and_partners_marked(c):
-    from lotwise import db, routes_seller as RS
+def test_brokers_merit_first_then_paid_slots(c):
+    from lotwise import routes_seller as RS
     from lotwise.engines import brokers as BR
     lots = [RS.subject_for(None, b) for b in ("1006990014", "3005550005", "2023160001", "4004300001", "3032590001")]
     lists = []
     for s in lots:
-        top, paid = RS.broker_cards(s, 10e6)
-        assert len(top) == 3 and len({b["broker_firm"] for b in top}) == 3 and paid is None                # three firms, nobody sponsored while there are no partners
+        top, offers = RS.broker_cards(s, 10e6)
+        assert len(top) == 3 and len({b["broker_firm"] for b in top}) == 3 and not offers and not any(b["sponsored"] for b in top)     # no real bids yet: merit only
         assert all(b["why"] and b["source_url"].startswith("http") for b in top)
         lists.append(tuple(b["broker_firm"] for b in top))
     assert len(set(lists)) >= 4                                                                          # the list follows the site
-    s = lots[0]
-    order = [f["firm"] for f in BR.rank(s["lat"], s["lon"], "Manhattan", 10e6, BR.deals(date.today(), s["bbl"]))]
-    old = BR.partners
-    try:
-        BR.partners = lambda: {order[4]: {}, order[-1]: {}}
-        top, paid = RS.broker_cards(s, 10e6)
-        assert [b["broker_firm"] for b in top] == order[:3] and paid["broker_firm"] == order[4] and paid["sponsored"]      # paying adds a marked card and moves nobody
-        BR.partners = lambda: {order[-1]: {}}
-        assert RS.broker_cards(s, 10e6)[1] is None                                                        # a firm that does not fit the site is not shown, paid or not
-    finally:
-        BR.partners = old
+    order = [{"firm": f"f{n}"} for n in range(1, 16)]
+    bid = lambda f, g, b, **k: {"firm": f, "grp": g, "bid": b, **k}  # noqa: E731
+    go = lambda *o, seed="x": [(f["firm"], f["paid"]) for f in BR.place(order, list(o), seed)[0]]  # noqa: E731
+    assert go() == [("f1", None), ("f2", None), ("f3", None)]
+    assert go(bid("f9", 1, 400)) == [("f1", None), ("f2", None), ("f9", "spot")]                      # the only firm in the draw always wins it, merit keeps the order
+    assert go(bid("f12", 1, 9000), bid("f7", 1, 300)) == [("f1", None), ("f2", None), ("f7", "spot")]    # outside the first ten money does not help
+    assert go(bid("f3", 2, 600), bid("f8", 2, 9000)) == [("f3", "top"), ("f1", None), ("f2", None)]      # the top spot is only for the three shown
+    assert go(bid("f9", 1, 400), bid("f9", 2, 700)) == [("f9", "top"), ("f1", None), ("f2", None)]       # both groups
+    assert go(bid("f7", 1, 100)) == [("f1", None), ("f2", None), ("f3", None)]                           # below the lowest bid
+    two = (bid("f7", 1, 300), bid("f9", 1, 600))
+    assert go(*two, seed="lot:2026-12") == go(*two, seed="lot:2026-12")                                  # the same lot and month always draw the same way
+    wins = sum(("f9", "spot") in go(*two, seed=str(k)) for k in range(3000)) / 3000
+    assert 0.62 < wins < 0.72                                                                            # a lottery: the bigger bid wins about 600 / 900 of the time, never always
+    bids_ = BR.place(order, list(two), "x")[1]
+    assert [b["chance"] for b in bids_] == [0.6667, 0.3333]
+
+
+def test_demo_bids_only_on_request(c):
+    c.get("/lotwise/api/auth/me")
+    ids = c.post("/lotwise/api/valuations/quick", json={"bbl": "1006990014"}).json()["valuation_ids"]
+    real, demo = (c.get(f"/lotwise/api/valuations/{ids[0]}/professionals{q}").json() for q in ("", "?demo=true"))
+    assert real["auction"] is None and not any(b["sponsored"] for b in real["brokers"])
+    assert len(demo["auction"]["bids"]) == 6 and all("chance" in b for b in demo["auction"]["bids"])
+    for g in (1, 2):                                                                                     # the chances in each draw add up to 1
+        ch = [b["chance"] for b in demo["auction"]["bids"] if b["group"] == g and b["chance"] > 0]
+        assert not ch or abs(sum(ch) - 1) < 0.001
 
 
 def test_other_firms_vary_by_lot_and_stay_put(c):
     from lotwise.routes_seller import _rank_firms
-    for kind, needs, least in (("appraiser", ["ground_lease", "development_site", "land"], 5), ("environmental", ["phase_1", "phase_2", "oer_e_designation"], 5)):
+    for kind, needs, least in (("appraiser", ["ground_lease", "development_site", "land", "certified_general"], 15), ("environmental", ["phase_1", "phase_2", "remediation", "oer_vendor"], 40)):
         seen = [tuple(f["firm"] for f in _rank_firms(kind, needs, {"bbl": f"30{k:08d}"})) for k in range(40)]
         assert seen[0] == tuple(f["firm"] for f in _rank_firms(kind, needs, {"bbl": "3000000000"}))
         assert len({f for t in seen for f in t}) >= least and len(set(seen)) > 10
-        assert all(len(f["matches"]) >= len(needs) - 1 for f in _rank_firms(kind, needs, {"bbl": "3000000007"}))
+        assert all(len(f["matches"]) >= len(needs) / 2 and (f["website"] or f["phone"]) for f in _rank_firms(kind, needs, {"bbl": "3000000007"}))

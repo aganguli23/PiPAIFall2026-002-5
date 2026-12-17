@@ -1,44 +1,51 @@
-# Lotwise: App V1 vs App V2
+# Lotwise: final submission
 
-## Submission links
+Lotwise tells a New York property owner what a developer could pay for their land, with the real sales behind the price. Owners use it for free. Brokers pay.
+
+## Links
 
 | | Link |
 |---|---|
-| 1. Live app, App V2 model behind App V1's endpoint | https://35.211.113.29/lotwise/ |
-| The endpoint | `POST https://35.211.113.29/lotwise/api/value` |
-| 2. Model summary slide (PDF) | `slides/Lotwise_Model_v2_Summary.pdf` in the code repo |
-| Code (App V2 on `main`, App V1 kept on branch `app-v1`) | https://github.com/aganguli23/PiPAIFall2026-002-5 |
-| Data and packaged models | https://github.com/aganguli23/lotwise-data-models |
+| 1. Live app | https://35.211.113.29/lotwise/ |
+| Demo lot, 249 4th Avenue, Brooklyn (address typed in, press Value my site) | https://35.211.113.29/lotwise/?address=249%204th%20Avenue%2C%20Brooklyn |
+| Same lot with made-up broker bids, to show the paid spots | https://35.211.113.29/lotwise/?demo=3009580002 |
+| Landing page | https://35.211.113.29/lotwise/welcome/ |
+| 2. Database | Read-only Postgres link, shared with the instructor directly. It is not written here because this repo is public |
+| 3. Model repo | https://github.com/aganguli23/lotwise-data-models |
+| 4. App repo | https://github.com/aganguli23/PiPAIFall2026-002-5 (this repo) |
 
-Try the endpoint:
+Try the public endpoint:
 
 ```bash
-curl -X POST https://35.211.113.29/lotwise/api/value -H 'content-type: application/json' -d '{"bbl": "1006990014", "asking": {"fee": 28300000}}'
+curl -X POST https://35.211.113.29/lotwise/api/value -H 'content-type: application/json' -d '{"bbl": "3009580002"}'
 ```
 
-## App V1 vs App V2
+## The land model
 
-| | App V1 | App V2 |
+A price is the average of 4 to 8 real development site sales, each adjusted to the owner's lot, in four layers:
+
+| Layer | Plain question | How |
 |---|---|---|
-| Where it runs | Railway (trial ended Dec 6 2026, so that URL is offline). Moved unchanged to https://35.211.113.29/lotwise-simple/ | https://35.211.113.29/lotwise/ |
-| `POST /api/value` | BBL in, land sale, ground lease and air rights values out | Same request and same response fields, now from model V2. Also accepts an address |
-| Lots it can value | Only lots with a past development site sale | Any NYC lot |
-| Comp picker | k-means segments + linear regression on 13 comp traits | Appraiser's similarity score + CatBoost correction on 58 traits |
-| Air rights and ground lease multiples | Linear regression, hard caps | BYM2 spatial model, no hard caps |
-| Real ground lease and air rights deals | 202 | 263 (all 893 new ACRIS Batch 3 documents read) |
-| Typical miss on land $/BSF (same 1,007 held-out sales) | 30.4% | 26.7% (random comps 35.6%) |
-| R² of log $/BSF | 0.48 | 0.55 |
-| Typical dollar miss per site | $300K | $274K |
-| Seller features | One page: value a lot, asking-price verdict, 10 examples | The five below |
+| 1 Fundamentals | What should a lot like this sell for on its own facts? | 3 CatBoost models, 147 inputs, log $ per buildable SF |
+| 2 Evidence | Is this past sale a fair guide? | CatBoost, 43 inputs, predicts how far off a sale would be as a comp |
+| 3 Adjustment | What would that sale have fetched as the owner's lot? | one learned share (0.81 and 0.73) of the layer 1 gap |
+| 4 Selection | Which sales count? | trust, layer 1 gap, date and distance pick the best 4 to 8, averaged equally |
 
-Paired test, App V2 vs App V1: p = 0.000006. App V2's error did not grow over the 21 months after training, so the plan is
-monthly sales loads, a quarterly drift check, and a yearly retrain of the comp picker.
+Two copies run side by side, trained on the last 3.5 and 10.5 years, and their scores are averaged before the sales are picked. Comps are in the same borough, within 1.5 miles and 5 years. The model is retrained every October and phased in at 25% a month from November to February.
 
-## App V2 features for paired-team testing (in the order a seller sees them)
+**Accuracy**, 2,863 sales from 2016 to 2024, each valued only by models that knew earlier sales: median miss 28.1%. A linear regression comp picker misses by 32.7%, the 8 closest comps by 36.5%, city assessments by 59.7%.
 
-1. **Value your site:** address or BBL, optional asking prices, 10 example lots. No sign-in needed.
-2. **Your options:** land sale, ground lease and air rights side by side, each with an asking-price verdict (within 15% is in line).
-3. **Value history:** the lot's value every quarter since Q1 2019, with the asking price drawn on the chart.
-4. **Get a professional opinion:** brokers who just sold 3 similar sites (from announced sales, refreshed weekly), plus
-   matched appraisers and environmental firms, with the lot's own environmental flags.
-5. **Why:** the math step by step, the comps on a map (remove or add comps and re-value), nearby deals, PDF report.
+Air rights and ground leases are priced from 263 deeds read one by one (246 with usable terms), with a BYM2 spatial model. Brokers are ranked by their single most comparable past sale. The real broker is in our top 3 for 65% of 193 past sales.
+
+## How brokers pay
+
+- **Broker plan:** $250 a month, $500 from month 13.
+- **Sponsored spots, on top of the plan:** a firm bids from $250 a month for one of the three spots on a lot, or from $500 for the top spot. Only the 10 firms whose past sales best fit the lot are in the draw. Each spot is drawn by lottery: a firm's chance is its share of the bids, so a bigger bid raises the odds but never guarantees the spot. A paid spot is always marked Sponsored. No real firm has bid yet. The demo link above uses made-up bids.
+
+## Run it
+
+See README.md for running locally, training, and deploying. Tests: `api/.venv/bin/python -m pytest -q tests` (22) and `cd web && npm test` (24).
+
+## Team
+
+Dev Ganguli, Mukund Sundar, Ali Shehadi.

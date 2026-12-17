@@ -21,6 +21,14 @@ _LP_FIELDS = ("bbl,borocode,cd,ct2010,bct2020,council,schooldist,policeprct,zipc
 PLUTO_FIELDS = ",".join(dict.fromkeys(PLUTO_FIELDS.split(",") + _LP_FIELDS.split(",")))
 
 
+def _tidy(label: str | None) -> str | None:
+    """'249 4 AVENUE, Brooklyn, NY, USA' -> '249 4 Avenue, Brooklyn'"""
+    if not label:
+        return label
+    street, *rest = label.removesuffix(", NY, USA").split(", ")
+    return ", ".join([street.title() if street.isupper() else street, *rest])
+
+
 def _headers():
     return {"X-App-Token": SOCRATA_APP_TOKEN} if SOCRATA_APP_TOKEN else {}
 
@@ -34,7 +42,7 @@ def geocode(text: str) -> dict | None:
     p = feats[0]["properties"]
     lon, lat = feats[0]["geometry"]["coordinates"]
     bbl = (p.get("addendum") or {}).get("pad", {}).get("bbl")
-    return {"label": p.get("label"), "bbl": bbl, "lat": lat, "lon": lon, "borough": p.get("borough")}
+    return {"label": _tidy(p.get("label")), "bbl": bbl, "lat": lat, "lon": lon, "borough": p.get("borough")}
 
 
 def pluto(bbl: str) -> dict | None:

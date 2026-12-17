@@ -248,8 +248,8 @@ def step_records():
 # one name per firm. The second group was bought, so the firm to call today is the buyer. The third no longer exists: its deals stay on record but are never recommended
 FIRMS = [(r"investment property realty|\biprg\b", "Investment Property Realty Group"), (r"ariel", "Ariel Property Advisors"), (r"marcus\s*(&|and)\s*millichap", "Marcus & Millichap"), (r"^jll|jones lang|jll capital", "JLL"),
          (r"cushman", "Cushman & Wakefield"), (r"ripco", "RIPCO Real Estate"), (r"gfi", "GFI Realty Services"), (r"matthews", "Matthews"), (r"meridian", "Meridian Capital Group"), (r"newmark", "Newmark"), (r"cbre", "CBRE"),
-         (r"terracrg", "TerraCRG"), (r"rosewood", "Rosewood Realty Group"), (r"avison", "Avison Young"), (r"highcap", "Highcap Group"), (r"bestreich", "Bestreich Realty Group"), (r"compass", "Compass"), (r"^abs partners", "ABS Partners"), (r"kassin|\bksr\b", "Kassin Sabbagh Realty")]
-BOUGHT = [(r"massey", "Cushman & Wakefield", "Massey Knakal"), (r"\bhff\b|hol+iday fenoglio", "JLL", "HFF")]
+         (r"terracrg", "TerraCRG"), (r"rosewood", "Rosewood Realty Group"), (r"avison", "Avison Young"), (r"highcap", "Highcap Group"), (r"compass", "Compass"), (r"^abs partners", "ABS Partners"), (r"kassin|\bksr\b", "Kassin Sabbagh Realty")]
+BOUGHT = [(r"massey", "Cushman & Wakefield", "Massey Knakal"), (r"\bhff\b|hol+iday fenoglio", "JLL", "HFF"), (r"bestreich", "Investment Property Realty Group", "Bestreich Realty Group")]
 GONE = r"eastern consolidated|\bcpex\b|besen|prudential douglas"
 NOT_A_FIRM = r"^(development site|seller|buyer|owner|unknown|n/?a|none|zar property|cpp)$"
 

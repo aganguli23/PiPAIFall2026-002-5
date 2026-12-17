@@ -1,6 +1,6 @@
 // The seller's front door: one lot (address or BBL), optional asking prices, one button. Values the land sale, ground lease
 // and air rights together (POST /valuations/quick) and opens the results. The 10 example lots fill the form.
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { api } from "../api.js";
 
@@ -12,10 +12,15 @@ const ASK = [
 const digits = (s) => String(s || "").replace(/[^\d]/g, "");
 const commas = (s) => (digits(s) ? Number(digits(s)).toLocaleString() : "");
 
+// The pitch link: /lotwise/?address=<address> opens this form with the address typed in, and the visitor presses the button.
+// /lotwise/?demo=<BBL> values that lot at once and turns on the made-up broker bids for it, in this browser tab only.
+const DEMO = digits(new URLSearchParams(location.search).get("demo"));
+const ADDRESS = (new URLSearchParams(location.search).get("address") || "").slice(0, 120);
+
 export default function QuickValue() {
   const nav = useNavigate();
   const [mode, setMode] = useState("address");
-  const [text, setText] = useState("");
+  const [text, setText] = useState(ADDRESS);
   const [asking, setAsking] = useState({});
   const [sf, setSf] = useState("");
   const [showAsk, setShowAsk] = useState(false);
@@ -23,7 +28,18 @@ export default function QuickValue() {
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
 
+  const started = useRef(false);
   useEffect(() => { api.get("/examples").then(setExamples).catch(() => {}); }, []);
+  useEffect(() => {
+    if (DEMO.length !== 10 || started.current) return;
+    started.current = true;
+    sessionStorage.setItem("lotwise_demo", DEMO);
+    setMode("bbl");
+    setText(DEMO);
+    setBusy(true);
+    api.post("/valuations/quick", { bbl: DEMO, asking: {}, air_rights_sf: null }).then((r) => nav(`/results/${r.valuation_ids[0]}`, { replace: true }))
+      .catch((x) => { setErr(x.message || "Could not value this lot."); setBusy(false); });
+  }, [nav]);
 
   const pick = (x) => {
     setMode("bbl");

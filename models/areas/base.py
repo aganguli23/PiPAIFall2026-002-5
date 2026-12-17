@@ -7,7 +7,8 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "refine"))
 import core as K
 from core import A, CUT, LEAD, D, PAIR, P, med  # noqa: F401
-NOW = date.today().year                              # the yearly retrain rolls everything forward: sales count up to the last year whose permits have had 2 years to show up
+NOW = date.today().year + (date.today().month >= 10)      # from October on, next January's model can be trained: it only learns from what was known 90 days before. It is phased in from November 1 (land.blend)
+#                              # the yearly retrain rolls everything forward: sales count up to the last year whose permits have had 2 years to show up
 END = D(NOW - 1, 1, 1)
 AREAS = ("Manhattan", "Brooklyn", "Other boroughs")
 GAPS = PAIR[:21] + ["fundamentals_gap"]                                             # the 40 profile components failed the noise test as a group and are summed in profile_gap

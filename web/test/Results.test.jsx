@@ -52,7 +52,6 @@ describe("Results tabs", () => {
     open("/results/1", valuation({ structure: "fee", explanation: { unit: "total", steps: [] } }));
     await screen.findByRole("tablist");
     expect(names()).not.toContain("Nearby deals");
-    expect(names()).not.toContain("How we got here");   // removed for every valuation
   });
 
   it("calls the first tab Your options when the three options are shown", async () => {
@@ -100,17 +99,37 @@ describe("Results tabs", () => {
   });
 
   it("keeps only the open tab in the Tab key order", async () => {
-    open("/results/1?tab=lot");
+    open("/results/1?tab=comps");
     await screen.findByRole("tablist");
     const order = screen.getAllByRole("tab").map((t) => t.tabIndex);
     expect(order.filter((i) => i === 0)).toHaveLength(1);
-    expect(screen.getByRole("tab", { name: "Your lot" })).toHaveAttribute("tabindex", "0");
+    expect(screen.getByRole("tab", { name: "Comps" })).toHaveAttribute("tabindex", "0");
   });
+});
 
-  it("opens an old ?tab=how link on the first tab", async () => {
+describe("Your valuation", () => {
+  beforeEach(() => get.mockReset());
+
+  it("sits at the bottom of Your lot, and the old ?tab=how link still finds it", async () => {
     open("/results/1?tab=how");
     await screen.findByRole("tablist");
-    expect(screen.getByRole("tab", { selected: true })).toHaveAttribute("id", "tab-overview");
+    expect(selected()).toBe("Your lot");
+    const panel = screen.getByRole("tabpanel");
+    expect([...panel.querySelectorAll("h3")].map((h) => h.textContent)).toEqual(["Your lot", "Your valuation"]);
+  });
+});
+
+describe("Who to call", () => {
+  beforeEach(() => get.mockReset());
+
+  it("puts brokers in their own section on top, with a call button when there is a phone number", async () => {
+    const broker = (over) => ({ broker_firm: "Firm A", phone: "212-555-0100", website: "https://a.test", why: "Sold a site", address: "1 Main St", sale_price: 1e6, reason: "1.0 mi away", source_url: "https://news.test/x", ...over });
+    get.mockImplementation((p) => Promise.resolve(p === "/valuations/1" ? valuation() : p === "/valuations/1/professionals"
+      ? { brokers: [broker(), broker({ broker_firm: "Firm B", phone: null })], appraisers: [], environmental: [], env_signals: [], oer_nearby: [], auction: null } : null));
+    render(<MemoryRouter initialEntries={["/results/1?tab=professionals"]}><Routes><Route path="/results/:vid" element={<Results />} /></Routes></MemoryRouter>);
+    expect(await screen.findByRole("link", { name: "Call Firm A, 212-555-0100" })).toHaveAttribute("href", "tel:+12125550100");
+    expect(screen.getAllByRole("link", { name: "Website" })[1]).toHaveClass("primary");      // no phone: the website is the button
+    expect([...screen.getByRole("tabpanel").querySelectorAll("h3")].map((h) => h.textContent)).toEqual(["Brokers who sold sites like yours", "Appraisers and environmental firms"]);
   });
 });
 

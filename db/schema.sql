@@ -238,7 +238,6 @@ CREATE TABLE IF NOT EXISTS valuations (
   value             numeric,
   value_low         numeric,
   value_high        numeric,
-  confidence        numeric,
   versions          jsonb NOT NULL DEFAULT '{}',
   explanation       jsonb NOT NULL DEFAULT '{}',
   created_at        timestamptz NOT NULL DEFAULT now()
@@ -460,22 +459,28 @@ CREATE TABLE IF NOT EXISTS professionals (
   UNIQUE (kind, firm)
 );
 -- ---------- broker referrals (2026-12-14) ----------
--- Firms that pay to be a Lotwise partner. It never changes the earned order (engines/brokers.py): a partner that also ranks in the first 8 for a site gets one extra card marked Sponsored.
-CREATE TABLE IF NOT EXISTS broker_partners (
-  firm        text PRIMARY KEY,         -- spelled as in broker_deals.broker_firm
-  active      boolean NOT NULL DEFAULT true,
-  since       date NOT NULL DEFAULT current_date,
-  until       date,
-  terms       text,
-  updated_at  timestamptz NOT NULL DEFAULT now()
+-- Monthly bids for the paid broker slots (engines/brokers.py). Group 1: a place among the three shown. Group 2: the top spot among the three. demo rows are made up and only used on the demo page.
+CREATE TABLE IF NOT EXISTS broker_bids (
+  firm         text NOT NULL,            -- spelled as in broker_deals.broker_firm
+  grp          int NOT NULL CHECK (grp IN (1, 2)),
+  monthly_bid  numeric NOT NULL,
+  demo         boolean NOT NULL DEFAULT false,
+  assume_fit   boolean NOT NULL DEFAULT false,   -- demo only: treated as in the first ten for the site
+  active       boolean NOT NULL DEFAULT true,
+  updated_at   timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (firm, grp, demo),
+  CHECK (demo OR NOT assume_fit)
 );
+INSERT INTO broker_bids (firm, grp, monthly_bid, demo, assume_fit) VALUES
+  ('Invictus Property Advisors', 1, 650, true, true), ('BKREA', 1, 600, true, false), ('Ariel Property Advisors', 1, 450, true, false),
+  ('SERHANT.', 2, 800, true, false), ('Invictus Property Advisors', 2, 750, true, false), ('GFI Realty Services', 2, 550, true, false) ON CONFLICT DO NOTHING;
 -- What sellers saw and clicked, once per valuation: the record a referral or placement fee is based on. No seller details are sent to a firm.
 CREATE TABLE IF NOT EXISTS broker_referrals (
   id            serial PRIMARY KEY,
   valuation_id  int NOT NULL REFERENCES valuations(id) ON DELETE CASCADE,
   firm          text NOT NULL,
   event         text NOT NULL,          -- shown | website | call
-  slot          int,                    -- 1 to 3 earned, 4 sponsored
+  slot          int,                    -- 1 to 3, as shown
   sponsored     boolean NOT NULL DEFAULT false,
   created_at    timestamptz NOT NULL DEFAULT now(),
   UNIQUE (valuation_id, firm, event)
@@ -504,6 +509,8 @@ ALTER TABLE dev_site_sales ADD COLUMN IF NOT EXISTS l_fund_short real;  -- the s
 ALTER TABLE dev_site_sales ADD COLUMN IF NOT EXISTS l_own real;         -- log $/BSF of the lot's own previous sale
 ALTER TABLE dev_site_sales ADD COLUMN IF NOT EXISTS own_years real;     -- years between that sale and this one
 ALTER TABLE dev_site_sales ADD COLUMN IF NOT EXISTS homes real;         -- homes on the lot when it sold
+ALTER TABLE dev_site_sales ADD COLUMN IF NOT EXISTS odd_price boolean DEFAULT false;  -- price far from the 15 most similar earlier sales: not used as a comp
+ALTER TABLE dev_site_sales ADD COLUMN IF NOT EXISTS l_site real[];     -- the sale's evidence inputs, saved for step 2
 CREATE TABLE IF NOT EXISTS building_sales (bbl text, boro char(1), d date, price bigint, lpsf real, cls text, lat real, lon real);
 CREATE INDEX IF NOT EXISTS building_sales_bbl ON building_sales (bbl);
 CREATE INDEX IF NOT EXISTS building_sales_near ON building_sales (boro, cls, d);

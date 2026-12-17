@@ -20,6 +20,7 @@ import re
 from datetime import date
 from functools import lru_cache
 from pathlib import Path
+from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
@@ -32,7 +33,7 @@ from .routes_intake import store_devsite
 router = APIRouter(tags=["seller"])
 EXAMPLES = json.loads((Path(__file__).parent / "examples.json").read_text())
 VERDICT_BAND = 0.15            # asking within +-15% of the estimate is "in line with market" (same rule as v1)
-MODEL = "v2: learned comp model, 3.5 and 10.5 year memory (4 to 8 adjusted site sales within 5 km), regularized BYM2 structure multiples"
+MODEL = "v2: learned comp model, 3.5 and 10.5 year memory (4 to 8 adjusted site sales within 1.5 miles), regularized BYM2 structure multiples"
 
 
 def verdict(estimate, asking):
@@ -102,9 +103,9 @@ def value(body: ValueIn):
     asking = {k: money((body.asking or {}).get(k)) for k in STRUCTURES}
     rs = {r["structure"]: r for r in engines.value_devsite(s, list(STRUCTURES), air_rights_sf=money(body.air_rights_sf))}
     fee = rs["fee"]
-    out = {"fee": {"ok": True, "land_ppbsf": fee["explanation"]["fee_ppbsf"], "bsf": round(s["bsf"]), "value": fee["value"],
+    out = {"fee": {"ok": fee["value"] > 0, "land_ppbsf": fee["explanation"]["fee_ppbsf"], "bsf": round(s["bsf"]), "value": fee["value"],
                    "low": fee["value_low"], "high": fee["value_high"], "window_years": fee["explanation"]["window_years"],
-                   "verdict": verdict(fee["value"], asking["fee"]), "confidence": fee["confidence"],
+                   "verdict": verdict(fee["value"], asking["fee"]),
                    "comps": [{"sale_id": c["sale_id"], "bbl": c["primary_bbl"], "sale_date": str(c["sale_date"]),
                               "price_per_bsf": round(float(c["price_per_bsf"]), 2), "bsf": round(float(c["bsf"] or 0)),
                               "distance_km": c["distance_km"], "nta_code": c["nta_code"], "weight": round(c["weight"], 3)}
@@ -122,7 +123,7 @@ def value(body: ValueIn):
         out[k] = {"ok": qty > 0, "multiple": r["structure_factor"], "per_unit": per, "quantity_sf": qty, "value": r["value"],
                   "low": r["value_low"], "high": r["value_high"], "nearby_deals": e["structure_comps_used"],
                   "deals_share": int(m.group(1)) / 100 if m else 0.0, "verdict": verdict(r["value"], asking[k]),
-                  "confidence": r["confidence"], **({"first_year_rent": e["lease_rent"]["first_year"]} if e.get("lease_rent") else {}),
+                  **({"first_year_rent": e["lease_rent"]["first_year"]} if e.get("lease_rent") else {}),
                   "message": None if qty > 0 else "No unused buildable SF on this lot, so there are no air rights to value."}
     return {"bbl": s["bbl"], "as_of": date.today().isoformat(), "borough": s.get("borough"), "neighborhood": s.get("nta_name"),
             "zoning": s.get("zonedist1"), "buildable_sf": round(s["bsf"]), "address": s.get("label"), "model": MODEL, "result": out}
@@ -192,7 +193,7 @@ def _history(subject_json: str, structures: tuple, ars: float | None, today: dat
     for label, end in quarter_ends(today, LAND_START):
         row = {"quarter": label, "as_of": end.isoformat()}
         for r in engines.value_devsite(s, list(structures) if end >= deals else ["fee"], as_of=end.isoformat(), air_rights_sf=ars):
-            if r.get("unavailable"):
+            if r.get("unavailable") or not r["base_ppbsf"]:             # no land value that quarter: too few close sales
                 continue
             row[r["structure"]] = {"value": r["value"], "low": r["value_low"], "high": r["value_high"],
                                    "ppbsf": round(r["base_ppbsf"], 2), "comps": len(r["comps"]),
@@ -218,7 +219,7 @@ def history(vid: int, user: dict = Depends(auth.current_user)):
     structures, rows = history_rows(v)
     return {"structures": list(structures), "rows": rows, "unit": "total",
             "note": "Each quarter uses only the sales and deals recorded before that quarter ended, on today's zoning, building and buildable SF, and is valued by the "
-                    "models of its time, which never saw a later sale. A model is retrained every January and phased in over the year, so a retrain never looks like "
+                    "models of its time, which never saw a later sale. A model is retrained once a year and phased in from November to February, so a retrain never looks like "
                     "a market move. Land value starts in 2014, the first year with a full 10.5 years of sales behind it. Air rights and ground leases start "
                     "where two years of real deals are on record, and their multiples are today's."}
 
@@ -229,7 +230,7 @@ NEEDS_LABEL = {"development_site": "development sites", "land": "land", "air_rig
                "phase_2": "soil and groundwater testing (Phase II)", "oer_e_designation": "E-designation sign-off with NYC OER",
                "nyc_vcp": "NYC Voluntary Cleanup Program", "nys_bcp": "the state Brownfield Cleanup Program",
                "remediation": "cleanups", "pre_demolition_survey": "asbestos and hazardous material surveys before demolition",
-               "geotechnical": "soil and foundation engineering"}
+               "geotechnical": "soil and foundation engineering", "oer_vendor": "city approved for cleanup grant work", "certified_general": "state certified for land and commercial property"}
 
 
 def _km(a_lat, a_lon, b_lat, b_lon) -> float:
@@ -241,34 +242,28 @@ def _month(d) -> str:
     return d.strftime("%b %Y") if d else "date not given"
 
 
-def _plural(n: int, one: str) -> str:
-    return f"{n} {one}" + ("" if n == 1 else "s")
-
-
-def broker_cards(s: dict, price: float | None) -> tuple[list[dict], dict | None]:
-    """(three brokers to call, one sponsored card or None). The order is engines/brokers.py: earned, never paid for. Each card says why this firm, with its most similar sale."""
+def broker_cards(s: dict, price: float | None, demo: bool = False) -> tuple[list[dict], list[dict]]:
+    """(three brokers to call, every bid and how it ended). The order is engines/brokers.py: merit first, then the paid slots, always marked. Each card says why this firm, with its most similar sale."""
     boro = PL.BORO_NAME.get(str(s.get("bbl") or "")[:1])
-    web = BR.model()["websites"]
-    phones = BR.phones()
+    web, tel = BR.model()["websites"], BR.model().get("phones", {})
 
-    def card(f: dict, sponsored: bool = False) -> dict:
+    def card(f: dict) -> dict:
         r = f["deal"]
         url = (r["raw"] or {}).get("article_url") or r["source_url"].split("#")[0]
-        here = _plural(f["near"], "site sale") + " on record within 3 miles of you" if f["near"] else _plural(f["in_boro"], "site sale") + f" on record in {'the Bronx' if boro == 'Bronx' else boro}" if f["in_boro"] else _plural(f["total"], "site sale") + " on record in NYC"
-        why = [here] + ([f"{f['recent']} across the city since {date.today().year - 3}"] if f["recent"] else [])
+        why = f"Sold a comparable site {f['km'] * 0.621:.1f} miles from you for ${float(r['sale_price']) / 1e6:,.1f}M" + (f" in {_month(r['announced'])}" if r["announced"] else "")
         fact = [f"{f['km'] * 0.621:.1f} mi away"] + ([f"{float(r['buildable_sf']):,.0f} buildable SF"] if r["buildable_sf"] else []) + ([f"${float(r['price_per_bsf']):,.0f}/BSF"] if r["price_per_bsf"] else []) + [_month(r["announced"])]
-        return {"broker_firm": f["firm"], "website": web.get(f["firm"]), "phone": phones.get(f["firm"]), "why": ", ".join(why), "firm_deals_nearby": f["near"], "firm_deals": f["total"], "partner": bool(f.get("partner")), "sponsored": sponsored,
+        return {"broker_firm": f["firm"], "website": web.get(f["firm"]), "phone": tel.get(f["firm"]), "why": why, "sponsored": f["paid"] is not None, "paid": f["paid"], "merit_rank": f["rank"],
                 "address": r["address"], "neighborhood": r["neighborhood"], "borough": r["borough"], "sale_price": float(r["sale_price"]), "price_per_bsf": float(r["price_per_bsf"]) if r["price_per_bsf"] else None,
                 "buildable_sf": float(r["buildable_sf"]) if r["buildable_sf"] else None, "announced": str(r["announced"]) if r["announced"] else None, "named_brokers": r["named_brokers"],
                 "firm_then": (r["raw"] or {}).get("firm_then"), "source_url": url, "source": r["source"], "distance_mi": round(f["km"] * 0.621, 2), "reason": ", ".join(fact)}
     if s.get("lat") is None:
-        return [], None
-    top, paid = BR.pick(BR.rank(s["lat"], s["lon"], boro, price, BR.deals(date.today(), s.get("bbl"))))
-    return [card(f) for f in top], card(paid, True) if paid else None
+        return [], []
+    top, offers = BR.place(BR.rank(s["lat"], s["lon"], boro, price, BR.deals(date.today(), s.get("bbl"))), BR.bids(demo), seed=f"{s.get('bbl') or ''}:{date.today():%Y-%m}")
+    return [card(f) for f in top], offers
 
 
 def _rank_firms(kind: str, needs: list[str], s: dict, k: int = 3) -> list[dict]:
-    """Firms that cover what this lot needs. Many fit about equally well, so among those within one need of the best the three are drawn by lot, better fits more often, with the
+    """Firms that cover what this lot needs. Many fit well enough, so among those that cover at least half of what the best one covers (and can be reached) three are drawn by lot, better fits more often, with the
     draw fixed by the lot's BBL: a seller always sees the same three for a lot, and different lots spread the calls over the firms."""
     boro = PL.BORO_NAME.get(str(s.get("bbl") or "")[:1])
     scored = []
@@ -276,9 +271,9 @@ def _rank_firms(kind: str, needs: list[str], s: dict, k: int = 3) -> list[dict]:
         have = [n for n in needs if n in (f["specialties"] or [])]
         u = random.Random(f"{s.get('bbl')}|{f['firm']}").random()
         fit = len(have) - (0 if not f["boroughs"] or boro in f["boroughs"] else 5)
-        scored.append((fit, fit + (0.3 if f["phone"] else 0) - 0.8 * math.log(-math.log(min(max(u, 1e-9), 1 - 1e-9))), have, f))
+        scored.append((fit, fit + (0.3 if f["phone"] else 0) - 1.2 * math.log(-math.log(min(max(u, 1e-9), 1 - 1e-9))), have, f))
     best = max((x[0] for x in scored), default=0)
-    scored.sort(key=lambda x: (x[0] >= best - 1, x[1]), reverse=True)
+    scored.sort(key=lambda x: (x[0] >= best / 2 and bool(x[3]["website"] or x[3]["phone"]), x[1]), reverse=True)
     return [{"firm": f["firm"], "website": f["website"], "phone": f["phone"], "office": f["office"], "evidence": f["evidence"],
              "evidence_url": f["evidence_url"], "matches": [NEEDS_LABEL[n] for n in have],
              "reason": ("Works on " + ", ".join(NEEDS_LABEL[n] for n in have)) if have else "Covers this borough"}
@@ -286,7 +281,7 @@ def _rank_firms(kind: str, needs: list[str], s: dict, k: int = 3) -> list[dict]:
 
 
 @router.get("/api/valuations/{vid}/professionals")
-def professionals(vid: int, user: dict = Depends(auth.current_user)):
+def professionals(vid: int, demo: bool = False, user: dict = Depends(auth.current_user)):
     v = db.one("SELECT * FROM valuations WHERE id = %s AND (user_id = %s OR %s)", (vid, user["id"], user["role"] == "admin"))
     if not v or v["engine"] != "devsite":
         raise HTTPException(404, "Valuation not found")
@@ -295,12 +290,12 @@ def professionals(vid: int, user: dict = Depends(auth.current_user)):
                                                 WHERE intake_session_id IS NOT DISTINCT FROM %s AND user_id = %s ORDER BY structure, id DESC""",
                                              (v["intake_session_id"], v["user_id"]))} if v["intake_session_id"] else {v["structure"]: v}
     land = float((sibs.get("fee") or v)["base_ppbsf"] or 0) or None
-    brokers, sponsored = broker_cards(s, land * float(s.get("bsf") or 0) or None if land else None)
-    for slot, b in enumerate(brokers + ([sponsored] if sponsored else []), 1):
-        if user["id"] == v["user_id"]:                     # a teammate looking at a seller's page is not a referral
-            db.run("INSERT INTO broker_referrals (valuation_id, firm, event, slot, sponsored) VALUES (%s, %s, 'shown', %s, %s) ON CONFLICT DO NOTHING", (vid, b["broker_firm"], 4 if b["sponsored"] else slot, b["sponsored"]))
+    brokers, offers = broker_cards(s, land * float(s.get("bsf") or 0) or None if land else None, demo)
+    for slot, b in enumerate(brokers, 1):
+        if user["id"] == v["user_id"] and not demo:        # a teammate looking at a seller's page is not a referral
+            db.run("INSERT INTO broker_referrals (valuation_id, firm, event, slot, sponsored) VALUES (%s, %s, 'shown', %s, %s) ON CONFLICT DO NOTHING", (vid, b["broker_firm"], slot, b["sponsored"]))
 
-    appr_needs = ["development_site", "land"]
+    appr_needs = ["development_site", "land", "certified_general"]
     if float((sibs.get("air_rights") or {}).get("value") or 0) > 0:
         appr_needs.insert(0, "air_rights")
     if "ground_lease" in sibs:
@@ -316,13 +311,13 @@ def professionals(vid: int, user: dict = Depends(auth.current_user)):
     if e.get("hazmat"):
         signals.append("This lot carries a hazardous materials E-designation, so the Department of Buildings will not issue a new "
                        "building permit until NYC's Office of Environmental Remediation signs off.")
-        env_needs += ["oer_e_designation", "phase_2", "remediation"]
+        env_needs += ["oer_e_designation", "phase_2", "remediation", "oer_vendor"]
     elif e.get("air") or e.get("noise"):
         signals.append("This lot carries an air quality or noise E-designation that the new building has to meet.")
         env_needs.append("oer_e_designation")
     if len(near) >= 3:
         signals.append(f"{len(near)} NYC cleanup projects are within half a mile, so buyers will likely ask for soil testing.")
-        env_needs += ["nyc_vcp", "phase_2"]
+        env_needs += ["nyc_vcp", "phase_2", "oer_vendor"]
     if str(s.get("zonedist1") or "").startswith("M"):
         signals.append("The lot is zoned for manufacturing, a common source of past contamination.")
         env_needs.append("phase_2")
@@ -334,20 +329,18 @@ def professionals(vid: int, user: dict = Depends(auth.current_user)):
     env = _rank_firms("environmental", list(dict.fromkeys(env_needs)), s)
     nearby = [{"project": r["project_name"], "program": r["program"], "phase": r["phase"], "distance_mi": round(r["km"] * 0.621, 2),
                "doc_url": r["doc_url"]} for r in near[:3]]
-    return {"brokers": brokers, "sponsored": sponsored, "appraisers": appraisers, "environmental": env, "env_signals": signals, "oer_nearby": nearby,
+    return {"brokers": brokers, "auction": {"bids": offers, "floor": BR.FLOOR, "slots": BR.SLOTS} if demo else None, "appraisers": appraisers, "environmental": env, "env_signals": signals, "oer_nearby": nearby,
             "oer_nearby_count": len(near)}
 
 
 class Click(BaseModel):
     firm: str
-    event: str = "website"   # website | call
+    event: Literal["website", "call"] = "website"
 
 
 @router.post("/api/valuations/{vid}/broker-click")
 def broker_click(vid: int, body: Click, user: dict = Depends(auth.current_user)):
-    """The seller opened a recommended firm's website or tapped Call. Counted once per valuation, firm and event, and only for a firm this valuation showed."""
-    if body.event not in ("website", "call"):
-        raise HTTPException(400, "Unknown event")
+    """The seller opened a recommended firm's website or pressed its call button. Counted once per valuation and firm, and only for a firm this valuation showed."""
     return {"ok": bool(db.run("""INSERT INTO broker_referrals (valuation_id, firm, event, slot, sponsored)
                                  SELECT r.valuation_id, r.firm, %s, r.slot, r.sponsored FROM broker_referrals r JOIN valuations v ON v.id = r.valuation_id
                                  WHERE r.valuation_id = %s AND r.firm = %s AND r.event = 'shown' AND v.user_id = %s ON CONFLICT DO NOTHING RETURNING id""", (body.event, vid, body.firm, user["id"])))}

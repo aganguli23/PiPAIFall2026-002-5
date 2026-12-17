@@ -127,8 +127,7 @@ def build_pdf(valuation: dict, comps: list[dict], siblings: list[dict] | None = 
     pdf.set_font("Helvetica", "B", 16)
     pdf.cell(0, 9, _money(valuation.get("value")) + ("/yr" if unit == "per_year" else ""), new_x="LMARGIN", new_y="NEXT")
     pdf.set_font("Helvetica", "", 10)
-    conf = f"  |  confidence {float(valuation['confidence']) * 100:.0f}%" if valuation.get("confidence") is not None else ""
-    pdf.cell(0, 6, _t(f"Likely range {_money(valuation.get('value_low'))} to {_money(valuation.get('value_high'))}{conf}"),
+    pdf.cell(0, 6, _t(f"Likely range {_money(valuation.get('value_low'))} to {_money(valuation.get('value_high'))}"),
              new_x="LMARGIN", new_y="NEXT")
     lr = e.get("lease_rent")
     if lr:
@@ -139,7 +138,7 @@ def build_pdf(valuation: dict, comps: list[dict], siblings: list[dict] | None = 
     if valuation["engine"] == "devsite" and e.get("steps"):
         pdf.ln(3)
         pdf.set_font("Helvetica", "B", 10)
-        pdf.cell(0, 7, "How we got here", new_x="LMARGIN", new_y="NEXT")
+        pdf.cell(0, 7, "Your valuation", new_x="LMARGIN", new_y="NEXT")
         pdf.set_font("Helvetica", "", 9)
         for i, st in enumerate(e["steps"], 1):
             pdf.cell(130, 5, _t(f"{i}. {st.get('label')}"))

@@ -176,11 +176,11 @@ def resolve(sid: int, user: dict = Depends(auth.current_user)):
 
 def store_devsite(user_id: int, sid: int | None, inputs: dict, subject: dict, r: dict) -> int:
     v = db.run("""INSERT INTO valuations (user_id, intake_session_id, engine, structure, inputs, subject, base_ppbsf,
-                  nta_multiple, structure_factor, sway, value, value_low, value_high, confidence, versions, explanation)
-                  VALUES (%s,%s,'devsite',%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id""",
+                  nta_multiple, structure_factor, sway, value, value_low, value_high, versions, explanation)
+                  VALUES (%s,%s,'devsite',%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id""",
                (user_id, sid, r["structure"], db.J(inputs), db.J({k: v for k, v in subject.items() if k not in ("pluto",)}),
                 r["base_ppbsf"], r["nta_multiple"], r["structure_factor"], r["sway"], r["value"], r["value_low"], r["value_high"],
-                r["confidence"], db.J(r["versions"]), db.J({**r["explanation"], "unit": r.get("unit", "total"), "label": r.get("label")})))
+                db.J(r["versions"]), db.J({**r["explanation"], "unit": r.get("unit", "total"), "label": r.get("label")})))
     for i, c in enumerate(r["comps"], 1):
         db.run("""INSERT INTO valuation_comps (valuation_id, sale_id, rank, score, distance_km, comp_ppbsf, normalized_ppbsf,
                   weight, reason, evidence) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",

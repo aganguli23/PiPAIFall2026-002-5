@@ -223,7 +223,7 @@ function Multiples() {
       <p className="muted small">The conversion from land value to each structure: air rights price per SF as a share of land $/BSF
         (default 50%), and the total value of a ground lease as a share of land value (default 60%). Shifted from the defaults by the real deals
         in and near each NTA, fitted with a BYM2 model with lot features; each lot's size, density and transit adjust it further. Hard caps: air rights 75% of land $/BSF, ground leases 100%. Land $/BSF
-        itself has no multiple: it is the comps' weighted average.</p>
+        itself has no multiple: it is the comps' average.</p>
       <input placeholder="Filter neighborhoods…" value={filter} onChange={(e) => setFilter(e.target.value)} />
       <table>
         <thead><tr><th>NTA</th><th>Neighborhood</th><th>Borough</th><th>Air rights</th><th>AR deals</th><th>Ground lease</th><th>GL deals</th></tr></thead>
@@ -299,12 +299,16 @@ function Partners() {
     <>
       <section className="card">
         <h3>Broker referrals</h3>
-        <p className="muted small">What sellers saw on "Who to call" and which firm sites they opened, once per valuation. Being a partner never changes a firm's earned
-          rank. A partner ranked 4 to 8 for a site gets one extra card there, marked Sponsored.</p>
+        <p className="muted small">What sellers saw on "Who to call" and which firm sites they opened, once per valuation. Monthly bids for the paid slots: group 1
+          is a place among the three shown (from $250), group 2 the top spot among them (from $500). Only the 10 best fits for a site can win there.</p>
         <div className="picker table-wrap"><table>
-          <thead><tr><th>Firm</th><th>Site sales on record</th><th>Shown</th><th>Opened</th><th>Partner</th></tr></thead>
+          <thead><tr><th>Firm</th><th>Site sales on record</th><th>Shown</th><th>Opened</th><th>Group 1 bid</th><th>Group 2 bid</th></tr></thead>
           <tbody>{brokers.map((b) => <tr key={b.firm}><td>{b.firm}</td><td>{num(b.deals)}</td><td>{num(b.shown)}</td><td>{num(b.clicks)}</td>
-            <td><input type="checkbox" aria-label={`${b.firm} is a partner`} checked={b.partner} onChange={async (e) => { await api.put("/admin/broker-partners", { firm: b.firm, active: e.target.checked }); load(); }} /></td></tr>)}</tbody>
+            {[1, 2].map((g) => <td key={g}><input inputMode="numeric" size="6" aria-label={`${b.firm} group ${g} monthly bid`} defaultValue={b[`bid${g}`] ?? ""} placeholder="none" onBlur={async (e) => {
+              const n = Number(e.target.value) || null;
+              if (n === (b[`bid${g}`] ?? null)) return;
+              try { await api.put("/admin/broker-bids", { firm: b.firm, group: g, monthly_bid: n }); load(); } catch (x) { alert(x.message); e.target.value = b[`bid${g}`] ?? ""; }
+            }} /></td>)}</tr>)}</tbody>
         </table></div>
       </section>
       <section className="card">

@@ -2,7 +2,7 @@
 Walk forward with a window of constant length: every year from 2016 is valued by a model trained on the years right before it. Test: 2021 to 2024."""
 from chain import *
 from scipy.stats import wilcoxon
-LOCK = {"val": ("pair",), "adj": "fund", "l2": 1e-2, "area": 3e-2}
+LOCK = {"val": ("pair",), "adj": "fund", "l2": 1e-2, "area": np.inf}                  # area inf: one set of weights for the whole city (2026-12-16, separate ones were no better)
 OFF = {"without validation": {**LOCK, "val": ()}, "without adjustment": "adj", "without similarity": "sim", "one city model, no area offsets": {**LOCK, "area": np.inf}}
 
 def errs(years, VQ, cfg=LOCK, cut=None, N=None):

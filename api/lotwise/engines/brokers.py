@@ -1,15 +1,19 @@
-"""Which broker firms to recommend for a site (2026-12-14). The candidates are the firms behind the announced development site sales in broker_deals, and the order is earned: it is the average of
-two rankings, the mix that put the firm that really made the sale in its first three most often in a walk-forward test (models/brokers/choice.py, numbers in model_registry.broker_ranker).
+"""Which broker firms a seller sees, in two steps.
 
-  learned    a conditional logit on six facts about each firm for this site: how strongly its past deals vote for it (closer, alike in price, recent), its closest match, its deals within 2 miles,
-             the share of its deals in this borough, how its usual price compares, and how active it has been in the last 3 years
-  nearest    the firm of the single most similar past deal first
+1 Merit   every firm is ranked by its single most comparable past sale: miles apart, price gap, years ago, same borough. The four weights come from a logistic regression on pairs of past deals (models/brokers/pairs.py):
+          what makes two sites likely to be sold by the same firm. How many deals a firm has plays no part.
+2 Paid    (2026-12-16, a lottery since 2026-12-17) two groups with one slot each, filled by a draw weighted by monthly bid: a firm's chance is its share of the bids in the draw, so a higher bid
+          raises the odds but never guarantees the spot. A firm must already be in the first TEN for the site, so money cannot bring in a firm that does not fit. The draw is seeded by the lot and the
+          month, so a seller sees the same firms all month. Bids are paid on top of the broker plan.
+          group 1  its winners are the first considered for the three spots on the page. Merit fills the rest
+          group 2  among the three shown, its winner is the first considered for the top spot
+          A paid spot is always marked Sponsored.
 
-A firm needs two site sales on record to be in the first three (same accuracy in the test, better evidence for the seller).
-
-Nobody can buy a place in this order. A paying partner (broker_partners) that also earns a place in the first EIGHT gets its own card, marked as sponsored, after the three earned ones."""
+The bids of the demo (broker_bids.demo) are made up and only used when a page asks for the demo. No real firm has bid."""
+import hashlib
 import json
 import math
+import random
 from datetime import date
 from functools import lru_cache
 from pathlib import Path
@@ -17,20 +21,14 @@ from pathlib import Path
 from .. import db
 
 STORE = Path(__file__).resolve().parents[1] / "model_store" / "broker_model.json"
-EIGHT = 8
+TEN, SHOWN = 10, 3
+SLOTS = {1: 1, 2: 1}                  # winners in each group
+FLOOR = {1: 250, 2: 500}              # lowest monthly bid, in dollars. Group 1 starts at the partner plan price
 
 
 @lru_cache(maxsize=1)
 def model() -> dict:
     return json.loads(STORE.read_text())
-
-
-@lru_cache(maxsize=1)
-def phones() -> dict[str, str]:
-    """Each firm's public office line, for the Call button (model_store/broker_phones.json, {firm: "(212) 555-0100"}).
-    A firm without one gets a Contact button to its website instead."""
-    p = STORE.with_name("broker_phones.json")
-    return json.loads(p.read_text()) if p.exists() else {}
 
 
 def deals(today: date, bbl: str | None) -> list[dict]:
@@ -43,50 +41,49 @@ def deals(today: date, bbl: str | None) -> list[dict]:
 
 
 def rank(lat: float, lon: float, borough: str | None, price: float | None, rows: list[dict]) -> list[dict]:
-    """Every firm, best first: [{firm, deal (its most similar one), near (deals within 3 miles), in_boro, total, recent}]. price is what the whole site is worth, when known."""
-    m = model()
-    (km0, lp0, yrs0, prior, own_w, out_boro), by = m["kernel"], {}
-    lp = math.log(price) if price else None
+    """Every firm, best first: [{firm, deal (its most comparable one), km, match}]. price is what the whole site is worth, when known."""
+    by, lp, w = {}, math.log(price) if price else None, model()["weights"]
     for r in rows:
         km = math.hypot((r["lat"] - lat) * 111.2, (r["lon"] - lon) * 84.3)
-        x = math.log(float(r["sale_price"]))
-        gap = abs(x - lp) if lp is not None else 1.0
-        same, own = r["borough"] == borough, r["origin"] == "broker_page"
-        w = own_w if own else 1.0
-        c = m["own_weight"] if own else 1.0                                # a firm's own site lists all of its deals, the press only some
-        f = by.setdefault(r["broker_firm"], {"votes": 0.0, "best": -6.0, "near2": 0.0, "boro": 0.0, "n": 0.0, "all": 0, "lp": 0.0, "act": 0.0, "nearest": -1e9, "near": 0, "in_boro": 0, "recent": 0})
-        f["votes"] += math.exp(-km / km0 - gap / lp0 - r["age"] / yrs0) * w * (1 if same else out_boro) + prior * math.exp(-r["age"] / yrs0) * w
-        f["best"] = max(f["best"], -km / 5 - gap - r["age"] / 6)
-        f["near2"] += c * (km < 3.2)
-        f["boro"] += c * same
-        f["n"] += c
-        f["all"] += 1
-        f["lp"] += x
-        f["act"] += c * (r["age"] < 3)
-        f["near"] += km <= 4.83
-        f["in_boro"] += same
-        f["recent"] += r["age"] < 3
-        s = -min(km, 25) / 2.5 - .6 * gap - .4 * r["age"] + .6 * same
-        if s > f["nearest"]:
-            f.update(nearest=s, deal=r, km=km)
+        gap = min(abs(math.log(float(r["sale_price"])) - lp), 3.0) if lp is not None else 1.0
+        match = w[0] * math.log1p(km / 1.609) + w[1] * gap + w[2] * math.log1p(max(r["age"], 0)) + w[3] * (r["borough"] != borough)
+        if r["broker_firm"] not in by or match > by[r["broker_firm"]]["match"]:
+            by[r["broker_firm"]] = {"firm": r["broker_firm"], "deal": r, "km": km, "match": match}
+    return sorted(by.values(), key=lambda f: -f["match"])
+
+
+def bids(demo: bool = False) -> list[dict]:
+    return db.all("SELECT firm, grp, monthly_bid::float8 bid, assume_fit FROM broker_bids WHERE active AND demo = %s", (demo,))
+
+
+def place(order: list[dict], offers: list[dict], seed: str = "") -> tuple[list[dict], list[dict]]:
+    """(the three firms a seller sees, first one on top, each with paid = None, "spot" or "top") and (every bid with its chance and how it ended).
+    seed: the lot and the month, so the same draw comes out every time the page is opened that month."""
+    at = {f["firm"]: n for n, f in enumerate(order, 1)}
+    fits = {f["firm"] for f in order[:TEN]} | {o["firm"] for o in offers if o.get("assume_fit") and o["firm"] in at}
+    rng = random.Random(int.from_bytes(hashlib.sha256(seed.encode()).digest()[:8], "big"))
+    chance: dict = {}
+
+    def draw(g, pool):                                                  # one slot: each firm in the draw wins with probability bid / all bids in the draw
+        inn = sorted((o for o in offers if o["grp"] == g and o["bid"] >= FLOOR[g] and o["firm"] in pool), key=lambda o: (-o["bid"], at[o["firm"]]))
+        total = sum(o["bid"] for o in inn)
+        for o in inn:
+            chance[(o["firm"], g)] = o["bid"] / total
+        if not inn:
+            return []
+        x, acc = rng.random() * total, 0.0
+        for o in inn:
+            acc += o["bid"]
+            if x < acc:
+                return [o["firm"]]
+        return [inn[-1]["firm"]]
+    won1 = draw(1, fits)
+    names = set((won1 + [f["firm"] for f in order if f["firm"] not in won1])[:SHOWN])
+    won2 = draw(2, names)
+    shown = sorted((f for f in order if f["firm"] in names), key=lambda f: (won2.index(f["firm"]) if f["firm"] in won2 else len(won2), at[f["firm"]]))
     out = []
-    for name, f in by.items():
-        v = [math.log(f["votes"] + .05), f["best"], math.log1p(f["near2"]), (f["boro"] + 1) / (f["n"] + 3), -abs((lp if lp is not None else f["lp"] / f["all"]) - f["lp"] / f["all"]), math.log1p(f["act"])]
-        out.append({"firm": name, "deal": f["deal"], "km": f["km"], "near": f["near"], "in_boro": f["in_boro"], "total": f["all"], "recent": f["recent"], "nearest": f["nearest"],
-                    "learned": sum((a - mu) / sd * b for a, mu, sd, b in zip(v, m["mean"], m["sd"], m["weights"]))})
-    for key in ("learned", "nearest"):
-        for k, f in enumerate(sorted(out, key=lambda f: -f[key])):
-            f["r_" + key] = k
-    return sorted(out, key=lambda f: 1e4 * (f["total"] < 2) + f["r_learned"] + f["r_nearest"] + 1e-3 * f["r_learned"])
-
-
-def partners() -> dict[str, dict]:
-    return {r["firm"]: r for r in db.all("SELECT * FROM broker_partners WHERE active AND (until IS NULL OR until >= current_date)")}
-
-
-def pick(order: list[dict], k: int = 3) -> tuple[list[dict], dict | None]:
-    """(the first k by merit, a sponsored firm or None). A partner already among the first k needs no second card."""
-    paid = partners()
-    for f in order[:EIGHT]:
-        f["partner"] = f["firm"] in paid
-    return order[:k], next((f for f in order[k:EIGHT] if f["partner"]), None)
+    for o in sorted(offers, key=lambda o: (o["grp"], -o["bid"])):
+        f, g = o["firm"], o["grp"]
+        why = "won" if f in (won1 if g == 1 else won2) else "below the lowest bid" if o["bid"] < FLOOR[g] else "not in the top 10 for this site" if f not in fits else "not among the three shown" if g == 2 and f not in names else "not drawn"
+        out.append({"firm": f, "group": g, "bid": o["bid"], "chance": round(chance.get((f, g), 0.0), 4), "result": why, "rank": at.get(f)})
+    return [{**f, "rank": at[f["firm"]], "paid": "top" if f["firm"] in won2 else "spot" if f["firm"] in won1 else None} for f in shown], out

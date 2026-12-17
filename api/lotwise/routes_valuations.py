@@ -31,8 +31,8 @@ def _siblings(v: dict) -> list[dict]:
     """The latest valuation per structure from the same intake: the tabs on the results page."""
     if not v.get("intake_session_id"):
         return [{"id": v["id"], "structure": v["structure"], "value": v["value"], "value_low": v["value_low"], "value_high": v["value_high"],
-                 "confidence": v["confidence"], "unit": (v["explanation"] or {}).get("unit", "total")}]
-    rows = db.all("""SELECT DISTINCT ON (coalesce(structure, engine)) id, structure, engine, value, value_low, value_high, confidence,
+                 "unit": (v["explanation"] or {}).get("unit", "total")}]
+    rows = db.all("""SELECT DISTINCT ON (coalesce(structure, engine)) id, structure, engine, value, value_low, value_high,
                             explanation->>'unit' unit, explanation->>'quantity_sf' quantity_sf
                      FROM valuations WHERE intake_session_id = %s AND user_id IS NOT DISTINCT FROM %s
                      ORDER BY coalesce(structure, engine), id DESC""", (v["intake_session_id"], v["user_id"]))

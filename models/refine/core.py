@@ -37,6 +37,8 @@ FROM = int(os.environ.get("LOTWISE_FROM", 2003)); TAG = "" if FROM >= 2010 else 
 
 def load(start=2010):
     start = min(start, FROM)
+    if db.pool._opened:                                  # loading a second time in one run: a closed pool cannot be opened again
+        db.pool = type(db.pool)(db.pool.conninfo, open=False, kwargs=db.pool.kwargs)
     db.pool.open()
     R = db.all(f"""SELECT * FROM dev_sites{TAG} WHERE usable_for_model AND NOT ppbsf_outlier AND lat IS NOT NULL AND nta_code IS NOT NULL
                   AND first_permit_date IS NOT NULL AND sale_year >= %s ORDER BY sale_date, sale_id""", (start,))
@@ -47,7 +49,7 @@ def load(start=2010):
              day=dy("sale_date"), permit=dy("first_permit_date"), lat=f("lat"), lon=f("lon"), front=f("lotfront"), bsf=f("bsf"), far=f("max_far"), land=f("land_sf"), y=np.log(f("price_per_bsf")),
              price=f("sale_price"), lots=f("lots_in_sale", 1), subway=f("subway_dist_m"), fam=np.array([r["zoning_family"] for r in R]), cls=np.array([group(r["bldgclass_at_sale"]) for r in R]),
              gsf=f("bldgarea"), fmv=f("city_value"), fmv_land=f("assess_land"), built=f("year_built"), units=f("units_res"), owner=np.array([r["owner_type"] or "unknown" for r in R]),
-             far_up=np.log(np.maximum(f("bsf_qah"), f("bsf")) / f("bsf")), overlay=f("overlay"), special=f("special"), split=f("split_zone"), fresh=np.array([bool(r["fresh"]) for r in R]), zone=np.array([r["zonedist1"] for r in R]))
+             far_up=np.log(np.maximum(f("bsf_qah"), f("bsf")) / f("bsf")), overlay=f("overlay"), special=f("special"), split=f("split_zone"), fresh=np.array([bool(r["fresh"]) for r in R]), odd=np.array([bool(r.get("odd_price")) for r in R]), zone=np.array([r["zonedist1"] for r in R]))
     A["gsf"][A["cls"] == "vacant"] = 0
     A["ratio"] = np.minimum(A["gsf"] / A["bsf"], 4)     # floor area standing / buildable
     A["lbsf"], A["lland"], A["lfront"] = np.log(A["bsf"]), np.log(A["land"]), np.log(np.maximum(A["front"], 10))

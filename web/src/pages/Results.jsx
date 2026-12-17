@@ -1,9 +1,8 @@
 // Results for one property, in tabs at the top instead of one long page (2026-12-14): Your options (land sale, ground lease
 // and air rights side by side with the asking-price verdict, then the headline value, range, warnings and the PDF), Value
 // history (the value every quarter since 2014), Who to call, Comps (map + table,
-// editable), Nearby deals (ground lease and air rights only) and Your lot. The open tab is kept in ?tab= so a refresh, a
-// shared link or a re-value after editing comps opens on the same tab. Referrals and the forecast stay hidden. The How we got
-// here tab was removed (2026-12-14); an income property's net income / cap rate line moved to its first tab.
+// editable), Nearby deals (ground lease and air rights only) and Your lot, which ends with Your valuation (every step's real number). The open tab is kept in ?tab= so a refresh, a
+// shared link or a re-value after editing comps opens on the same tab. Referrals and the forecast stay hidden.
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import L from "leaflet";
@@ -39,11 +38,11 @@ function LandValue({ ppbsf, fee, bsf, comps, where, asking }) {
       <div className="muted small">Your land value{where ? ` · ${where}` : ""}</div>
       <div className="landvalue">{money(ppbsf)}<span> per buildable SF</span></div>
       {fee && <div className="muted">Likely range {money(fee.value_low / bsf)} to {money(fee.value_high / bsf)} per buildable SF{" "}
-        {fee.confidence != null && <Confidence c={fee.confidence} />}</div>}
+</div>}
       <div className="landmath">{money(ppbsf)} <i>×</i> {num(bsf)} buildable SF <i>=</i> <b>{money(fee ? fee.value : ppbsf * bsf)}</b></div>
       {ask && <div className="small">Your asking price is {money(ask)} per buildable SF. <Verdict v={verdict(ppbsf, ask)} /></div>}
       <p className="muted small">This is the number to anchor on. It comes from {comps ? `${comps} ` : ""}real sales of similar sites, adjusted to yours, by a model tested on
-        2,978 past sales it had not seen. Any deal for this site, whether a sale, a ground lease or air rights, starts from it.</p>
+        2,863 past sales it had not seen. Any deal for this site, whether a sale, a ground lease or air rights, starts from it.</p>
     </section>
   );
 }
@@ -160,7 +159,7 @@ function Zero({ v, s, sibs }) {
   const why = v.structure === "air_rights"
     ? `The lot is already built to its zoning limit: ${num(s.bldgarea)} SF built of ${num(s.bsf)} buildable SF, so there are no unused air rights to sell.`
     : !Number(s.bsf) ? "The zoning tables give this lot no buildable SF, so there is nothing to price per buildable SF."
-    : "None of the comparable sales could be used for this lot, so we could not put a price on it.";
+    : "This is a special site. Fewer than 4 usable development site sales are within 1.5 miles, and we do not price a lot on sales from farther away. Please ask a professional: the Who to call tab lists appraisers that fit this lot.";
   return (
     <div className="zero">
       <p>{why}</p>
@@ -198,6 +197,10 @@ const CLASS = { V: "Vacant land", G: "Garage / gas station", A: "1-family home",
   E: "Warehouse", F: "Factory", K: "Store", O: "Office", S: "Mixed res/store", M: "Religious", H: "Hotel", Z: "Misc" };
 const cls = (c) => (c ? `${CLASS[c[0]] || "Other"} (${c})` : "–");
 const fmtUnit = (v, unit) => (unit === "per_year" ? `${money(v)}/yr` : money(v));
+const stepVal = (st) => (st.unit === "$" ? money(st.value) : st.unit === "$/yr" ? `${money(st.value)}/yr`
+  : st.unit === "SF" ? `${num(st.value)} SF` : st.unit === "x" ? `${num(st.value, 4)}x`
+  : st.unit === "%" ? `${st.value > 0 ? "+" : ""}${num(st.value * 100, 1)}%` : `${money(st.value)} ${st.unit.replace(/^\$/, "")}`);
+
 // Leaflet measures its box when the map is built, and a hidden tab has no size, so the map is built only while the Comps
 // tab is showing (and rebuilt when the tab is opened again).
 function CompMap({ subject, comps, deals, active }) {
@@ -221,12 +224,6 @@ function CompMap({ subject, comps, deals, active }) {
     return () => map.remove();
   }, [subject, comps, deals, active]);
   return <div ref={el} className="map" />;
-}
-
-function Confidence({ c }) {
-  const pct = Math.round((c || 0) * 100);
-  const word = pct >= 70 ? "High" : pct >= 45 ? "Medium" : "Low";
-  return <span className={"conf " + word.toLowerCase()} title="A model score, not a probability">{word} confidence · {pct}% score</span>;
 }
 
 function downloadComps(comps, filename) {
@@ -341,7 +338,7 @@ export default function Results() {
     isDev && v.structure !== "fee" && { key: "deals", label: "Nearby deals" },
     isDev && { key: "lot", label: "Your lot" },
   ].filter(Boolean);
-  const want = params.get("tab");
+  const want = params.get("tab") === "how" ? "lot" : params.get("tab");      // this section was its own tab until Dec 2026
   const tab = tabs.some((t) => t.key === want) ? want : tabs[0].key;
   const pick = (k) => setParams(k === tabs[0].key ? {} : { tab: k }, { replace: true });
   const here = tab === tabs[0].key ? "" : `?tab=${tab}`;
@@ -369,13 +366,12 @@ export default function Results() {
             : "Use this to open a negotiation. Who the neighbor is, how badly they need the SF and how it transfers can move it a lot."} The part rooted in data is your land value of <b>{money(e.fee_ppbsf)} per buildable SF</b>.</p>}
           {isDev && !Number(v.value) ? <Zero v={v} s={s} sibs={v.siblings || NONE} /> : (
             <div className="muted">
-              Likely range {fmtUnit(soft ? rough(v.value_low) : v.value_low, unit)} to {fmtUnit(soft ? rough(v.value_high) : v.value_high, unit)} {v.confidence != null && <Confidence c={v.confidence} />}
+              Likely range {fmtUnit(soft ? rough(v.value_low) : v.value_low, unit)} to {fmtUnit(soft ? rough(v.value_high) : v.value_high, unit)}
             </div>
           )}
           {unit === "per_year" && <p className="muted small">Year-1 ground rent: what a ground lessee would pay in the first year, before increases.</p>}
           {e.lease_rent && Number(v.value) > 0 && <LeaseRent total={Number(v.value)} start={e.lease_rent} />}
           {isDev && Number(v.value) > 0 && <AskCheck key={vid} value={Number(v.value)} unit={unit} stored={asking[v.structure]} />}
-          {!isDev && <div className="formula"><span>{money(e.noi)}<small>annual net income</small></span>÷<span>{num((e.cap_rate || 0) * 100, 2)}%<small>cap rate</small></span></div>}
           {e.warnings?.length > 0 && <div className="warnings">{e.warnings.map((w, i) => <p key={i} className="warn small">{w}</p>)}</div>}
           <div className="actions">
             <a className="primary button" href={api.url(`/valuations/${vid}/report`)}>Download PDF</a>
@@ -383,6 +379,11 @@ export default function Results() {
             <Link className="secondary button" to="/">My valuations</Link>
           </div>
         </section>
+        {!isDev && (
+          <section className="card"><h3>Your valuation</h3>
+            <div className="formula"><span>{money(e.noi)}<small>annual net income</small></span>÷<span>{num((e.cap_rate || 0) * 100, 2)}%<small>cap rate</small></span></div>
+          </section>
+        )}
       </Panel>
 
       {isDev && (
@@ -391,14 +392,14 @@ export default function Results() {
         </Panel>
       )}
 
-      {isDev && <Panel id="professionals" tab={tab}><Professionals vid={vid} /></Panel>}
+      {isDev && <Panel id="professionals" tab={tab}><Professionals vid={vid} demo={sessionStorage.getItem("lotwise_demo") === String(s.bbl)} /></Panel>}
 
       {isDev && (
         <Panel id="comps" tab={tab}>
           <section className="card">
             <h3>Comparable development sites</h3>
             <p className="muted small">
-              The 4 to 8 commercial site sales most like yours, all in your borough and never more than 5 km away, with a new building or demolition permit filed within 2 years after the sale. One
+              The 4 to 8 commercial site sales most like yours, all in your borough and never more than 1.5 miles away, with a new building or demolition permit filed within 2 years after the sale. One
               and two family homes are left out. Each price is adjusted part of the way for how your site differs. Evidence (0 to 100) is how well a sale's price holds up against its own facts and the sales around it, learned from past sales. Uncheck one to drop it and re-value, or add another nearby.
             </p>
             <CompMap subject={s} comps={v.comps || NONE} deals={v.structure !== "fee" ? deals : NONE} active={tab === "comps"} />
@@ -491,6 +492,19 @@ export default function Results() {
               <div>MIH area<b>{s.mih === "Y" ? "Yes" : "No"}</b></div><div>Nearest subway<b>{num(s.subway_dist_m)} m</b></div>
             </div>
           </section>
+          {e.steps?.length > 0 && (
+            <section className="card">
+              <h3>Your valuation</h3>
+              <ol className="steps">
+                {e.steps.map((st) => (
+                  <li key={st.key} className={st.key === "result" ? "final" : ""}>
+                    <div><b>{st.label}</b>{st.note && <div className="muted small">{st.note}</div>}</div>
+                    <div className="stepval">{stepVal(st)}</div>
+                  </li>
+                ))}
+              </ol>
+            </section>
+          )}
         </Panel>
       )}
     </div>

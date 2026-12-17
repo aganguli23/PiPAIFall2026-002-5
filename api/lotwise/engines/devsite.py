@@ -1,6 +1,6 @@
 """Development-site engine.
 
-  land $/BSF      = weighted average of 4 to 8 comparable site sales within 5 km, each adjusted for how it differs (land.py, all weights learned)
+  land $/BSF      = average of 4 to 8 comparable site sales within 1.5 miles, each adjusted for how it differs (land.py)
   fee value       = land $/BSF x lot BSF
   air rights      = blended $/rights SF x rights SF being sold
   ground lease    = blended lease value $/BSF x lot BSF                                  -> total value of the lease (present value of all rent)
@@ -55,10 +55,10 @@ def pick_comps(subject: dict, as_of: str | None = None, exclude_sale_ids=(), add
 
 
 def comps_view(chosen: list[dict]) -> dict:
-    """Land $/BSF: the weighted (geometric) average of the adjusted comps, and how far they spread around it (log sd)."""
+    """Land $/BSF: the (geometric) average of the adjusted comps, and how far they spread around it (log sd)."""
     if not chosen:
         return {"base": 0.0, "spread": None, "differs": 0.6}
-    weights = softmax_weights([c["score"] for c in chosen], 1.0)
+    weights = [1 / len(chosen)] * len(chosen) if land.model().get("equal") else softmax_weights([c["score"] for c in chosen], 1.0)      # the picked sales count the same
     logs = [math.log(max(float(c["price_per_bsf"]), 1)) + c["adjust"] for c in chosen]
     for c, w, l in zip(chosen, weights, logs):
         c["comp_ppbsf"], c["normalized_ppbsf"] = float(c["price_per_bsf"]), math.exp(l)
@@ -72,6 +72,8 @@ def fee_ppbsf(subject: dict, as_of: str | None = None, exclude_sale_ids=(), add_
     t = date.fromisoformat(as_of) if as_of else date.today()
     s = land.site(subject, t)
     chosen, meta = pick_comps(subject, as_of, exclude_sale_ids, add_sale_ids, exclude_bbl=exclude_bbl, site=s)
+    if len(chosen) < land.model()["least"]:                          # a special site: too few close sales to put a price on it
+        chosen, meta["special"] = [], True
     v = comps_view(chosen)
     return {"chosen": chosen, "meta": meta, "base": v["base"], "fee_ppbsf": v["base"], "spread": v["spread"], "house": s["cls"] == "house",
             "half_width": land.half_width(v["spread"] if v["spread"] is not None else 0.6, v["differs"], land.disagreement(chosen))}
@@ -163,9 +165,9 @@ def value_devsite(subject: dict, structures: list[str], as_of: str | None = None
     if subject.get("wide_narrow_differs"):
         warnings.append("This district allows more FAR on a wide street. The narrow-street FAR was used, which is conservative.")
     if meta["window_widened"]:
-        warnings.append(f"Fewer than 8 development site sales within 5 km in the 3 years before this date, so comps go back up to {meta['window_years']:g} years.")
+        warnings.append(f"Fewer than 8 development site sales within 1.5 miles in the 3 years before this date, so comps go back up to {meta['window_years']:g} years.")
     if len(chosen) < 4:
-        warnings.append("Fewer than 4 comparable sales were available within 5 km. Treat this value as rough.")
+        warnings.append("Fewer than 4 usable sales within 1.5 miles. This lot needs a professional opinion, so we do not put a price on it.")
     if f["house"]:
         warnings.append("This lot has a 1 or 2 family home. The model is built for commercial sites, so treat this value as rough.")
     med_km = sorted(c["distance_km"] for c in chosen)[len(chosen) // 2] if chosen else 99
@@ -179,7 +181,7 @@ def value_devsite(subject: dict, structures: list[str], as_of: str | None = None
         steps = [
             {"key": "fee_ppbsf", "label": f"Land value: {len(chosen)} comparable sales from the last {meta['window_years']:g} years",
              "value": round(f["fee_ppbsf"], 2), "unit": "$/BSF",
-             "note": "Weighted average of the comps' adjusted $/BSF. Closer, more recent and more similar sites count more, and each sale is "
+             "note": "Average of the comps' adjusted $/BSF, each counted equally. Each sale is "
                      "adjusted part of the way for how your site differs from it."},
         ]
         mult, msrc, sway, near, qty, qty_label, qty_src, unit = 1.0, {"kind": "fee"}, 0.0, [], bsf, "Buildable SF", "zoning", "total"
@@ -224,16 +226,14 @@ def value_devsite(subject: dict, structures: list[str], as_of: str | None = None
                                "unused": "Buildable SF minus the floor area already built."}[qty_src]})
         steps.append({"key": "result", "label": "Total value of the lease" if s == "ground_lease" else "Value", "value": round(value), "unit": "$"})
         band = _band(f["half_width"], s, len(near))
-        confidence = max(0.05, min(0.95, 1 - band * 1.1 - min(med_km, 5) * 0.04 - (0.15 if len(chosen) < 4 else 0)
-                                       - (0.1 if s != "fee" and msrc["kind"] != "nta" else 0)))
         out.append({
             "structure": s, "label": LABEL[s], "unit": unit, "base_ppbsf": round(f["fee_ppbsf"], 2), "nta_multiple": 1.0,
             "structure_factor": round(mult, 4), "sway": round(sway, 4), "value": round(value),
             "value_low": round(value * math.exp(-band)), "value_high": round(min(value * math.exp(band), *([f["fee_ppbsf"] * bsf * math.exp(f["half_width"])] if s == "ground_lease" else []), math.inf)),
-            "confidence": round(confidence, 2), "comps": chosen,
+            "comps": chosen,
             "versions": {"engine": "devsite-v3", **meta},
             "explanation": {
-                "formula": {"fee": "weighted average of the adjusted comps' $/BSF x buildable SF",
+                "formula": {"fee": "average of the adjusted comps' $/BSF x buildable SF",
                             "air_rights": "land $/BSF x air rights multiple x (1 + sway) x rights SF",
                             "ground_lease": "land $/BSF x ground lease multiple x (1 + sway) x buildable SF"}[s],
                 "steps": steps, "fee_ppbsf": round(f["fee_ppbsf"], 2), "bsf": bsf, "quantity_sf": round(qty),

@@ -7,7 +7,7 @@ included) and universe_2010.
           sold. If the lot was rezoned between that file and the sale, or is missing from it, the next file is used
   facts   what stood on the lot, its assessed value and its owner type in that same earlier file (never a later one)
   site    floor area standing no more than the buildable SF, price at least 40% of the city's market value
-  clean   clean_universe.py's rules, then robust price limits per borough (log $/BSF, 3.5 MAD, set on sales before LIMITS_TO)
+  clean   clean_universe.py's rules, then robust price limits per borough (log $/BSF, MAD robust standard deviations, set on sales before LIMITS_TO)
 Writes dev_sites_03 (2003+; train_only = before 2016) and lot_profiles_sites_03 (sale_id -> profile vector).
 Files: pipelines/.cache/hist/{sales,pluto,lib}, .cache/{dof_annualized,bis_nb_dm,dobnow_nb_dm,dobnow_new}.json, .cache/err/sales.json, .cache/lead_test/zma.json
   cd lotwise/final/api && PYTHONPATH=../pipelines/.cache/hist/lib:../pipelines/.cache/lead_test/lib ../models/.venv/bin/python ../pipelines/universe_cre.py"""
@@ -30,6 +30,7 @@ import psycopg
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "api"))
+import deed_facts as DF  # noqa: E402
 import universe_2010 as H  # noqa: E402
 import universe_v2 as U  # noqa: E402
 from mvp_data import BORO, bboxes_of, hav_m, nta_for, nta_polygons, num  # noqa: E402
@@ -39,14 +40,36 @@ from lotwise import db, lot_profile as LP  # noqa: E402
 REL = [("09v2", "2009-09-01"), ("10v2", "2010-11-01"), ("11v2", "2011-12-01"), ("12v2", "2012-11-01"), ("13v2", "2013-11-01"), ("14v2", "2014-12-01"), ("15v1", "2015-06-01"),
        ("16v2", "2016-12-01"), ("17v1_1", "2017-12-15"), ("18v1", "2018-06-15"), ("18v2_1_csv", "2019-01-15"), ("19v2_csv", "2019-12-01"), ("20v4_csv", "2020-05-01"),
        ("23v3_1_csv", "2023-12-15"), ("24v4_1_csv", "2025-01-15"), ("25v4_csv", "2026-01-15")]
-FROM = int(os.environ.get("LOTWISE_FROM", 2003)); TAG = "" if FROM >= 2010 else "_03"      # from 2003: dev_sites_03 and lot_profiles_sites_03. LOTWISE_FROM=2010: dev_sites and lot_profiles_sites
+FROM = int(os.environ.get("LOTWISE_FROM", 2003)); SKIP = set(filter(None, os.environ.get("LOTWISE_SKIP", "").split(","))); TAG = os.environ.get("LOTWISE_TAG") or ("" if FROM >= 2010 else "_03")      # LOTWISE_SKIP=floor,deed with LOTWISE_TAG=_ft: a copy without those price filters, to test them (models/chain/filters.py)
+if SKIP and TAG in ("", "_03"): raise SystemExit("LOTWISE_SKIP needs its own LOTWISE_TAG")
+# from 2003: dev_sites_03 and lot_profiles_sites_03. LOTWISE_FROM=2010: dev_sites and lot_profiles_sites
 if FROM < 2010:
     REL = [("03c", "2003-11-01"), ("04c", "2005-01-01"), ("05d", "2006-01-15"), ("06c", "2006-12-01"), ("07c", "2008-03-01"), ("08b", "2008-10-01"), ("09v1", "2009-05-01")] + REL
 DATES = [date.fromisoformat(d) for _, d in REL]
+MAD = 3.0                                # price outlier limit, in robust standard deviations: the user's choice of 2026-12-16 (3.5 before)
 LIMITS_TO = date(2020, 10, 3)            # price limits use only sales before the test period
 FARS = ("residfar", "commfar", "facilfar", "mnffar", "affresfar")
 KEEP = set("bbl zonedist1 zonedist2 zonedist3 zonedist4 overlay1 spdist1 ltdheight splitzone lotarea lotfront lotdepth xcoord ycoord cd histdist landmark irrlotcode lottype easements bldgarea assessland assesstot yearbuilt unitsres unitstotal numfloors numbldgs bldgclass ownername ownertype latitude longitude".split()) | set(FARS)
 WANT: set = set()
+DEEDS = json.loads((DF.OUT / "deed_facts.json").read_text()) if (DF.OUT / "deed_facts.json").exists() else {}
+
+
+def odd_price(rows, LOW=.25):
+    """Sales priced far out of line with their 15 most similar earlier sales (2026-12-16, models/chain/odd_round.py): same borough, the 3 years before, at least 8. Similar counts distance, buildable and land size, density, how
+    built up the lot is, lots in the sale, city value, zoning type and vacant or not. Far is more than MAD robust deviations on the log scale. They teach the model nothing and are never a comp, but their lots are still
+    valued and judged, because an owner cannot know beforehand. The idea is the assessors' (compare a sale with its own group). On 2008 to 2015 it did not change how well ordinary lots are valued."""
+    R = sorted(rows, key=lambda r: r["sale_date"]); f = lambda k, d=0.: np.array([float(r[k]) if r[k] is not None else d for r in R]); la, lo, y = f("lat"), f("lon"), np.log(f("price_per_bsf")); d = np.array([r["sale_date"].toordinal() for r in R]); b = np.array([r["borough_name"] for r in R]); bsf = np.maximum(f("bsf"), 1)
+    z = lambda v: (v - np.median(v)) / (1.4826 * np.median(np.abs(v - np.median(v))) + 1e-6); fam = np.array([r["zoning_family"] for r in R]); vac = np.array([str(r["bldgclass_at_sale"])[:1] == "V" for r in R])
+    Z = np.column_stack([z(np.log(bsf)), z(np.log(np.maximum(f("land_sf"), 1))), z(f("max_far")), np.minimum(f("bldgarea") / bsf, 2), np.log(f("lots_in_sale", 1)), np.clip(z(np.log(np.maximum(f("city_value"), 1) / bsf)), -3, 3)]); out = set()
+    for k, r in enumerate(R):
+        m = np.nonzero((b == b[k]) & (d < d[k]) & (d >= d[k] - 1096))[0]
+        if len(m) < 8:
+            continue
+        km = np.hypot((la[m] - la[k]) * 111.2, (lo[m] - lo[k]) * 84.3); s = np.log(km + .1) ** 2 * (km > .9) + np.abs(Z[m] - Z[k]).sum(1) + (fam[m] != fam[k]) + (vac[m] != vac[k]) + km / 3
+        m = m[np.argsort(s, kind="stable")[:15]]; mid = np.median(y[m]); q = max(1.4826 * np.median(np.abs(y[m] - mid)), LOW)
+        if abs(y[k] - mid) > MAD * q:
+            out.add(r["sale_id"])
+    return out
 
 
 def release(v):
@@ -196,8 +219,7 @@ def main():
                 land = pl or dof                          # the lot file is the better record (sites where the two differ miss by 80% or more)
                 clash = bool(dof > 0 and pl > 0 and abs(np.log(dof / pl)) > np.log(1.25))
                 lots.append({"bbl": b, "r": r, "z": z, "land": land or 0, "clash": clash, "far": far.get(z), "far_qah": qah.get(z), "front": num(r.get("lotfront")), "cls": s["cls"], "tax": s["tax"], "loc": loc, "fact": fact})
-            if bad is None and any(x["clash"] for x in lots):
-                bad = "sale record and lot file disagree on land SF by over 25%"
+            # sites where the sale record and the lot file disagree on land size used to be left out. Letting them in made ordinary sales better valued (models/chain/mismatch.py, 2026-12-16)
             if bad is None and any(x["far"] is None or x["land"] <= 0 for x in lots):
                 bad = "zoning or land SF not resolvable"
             if bad:
@@ -230,21 +252,20 @@ def main():
         for r in out:
             c, b = r["bldgclass_at_sale"], r["primary_bbl"]; w = [(d, q) for d, q in al[b] if abs((d - r["sale_date"]).days) <= 730]
             r["exclude_reason"] = ("condo_unit_class" if re.match(r"^R[0-9A-Z]", c) else "condo_lot" if 1001 <= int(b[6:]) <= 7599 else "house" if re.match(r"^[AB]", c)
-                                   else "coop_resale" if H.JUNK.match(c) and len(w) >= 2 else "repeat_resales" if len(w) >= 3 and r["price_per_bsf"] < .5 * max(q for _, q in w)
-                                   else "same_day_split" if sum(d == r["sale_date"] for d, _ in w) >= 2 else None)
+                                   else "coop_resale" if H.JUNK.match(c) and len(w) >= 2 else "same_day_split" if sum(d == r["sale_date"] for d, _ in w) >= 2 else None)
         out.sort(key=lambda r: r["sale_date"])
         for bo in BORO.values():
             ok = [r for r in out if r["borough_name"] == bo and not r["exclude_reason"]]
             for r in ok:
                 near = [q["price_per_bsf"] for q in ok if 0 < (r["sale_date"] - q["sale_date"]).days <= 730]
-                if near and r["price_per_bsf"] < .1 * statistics.median(near):
+                if "floor" not in SKIP and near and r["price_per_bsf"] < .1 * statistics.median(near):
                     r["exclude_reason"] = "below_floor"
             for era in ((range(2003, 2010),) if FROM < 2010 else ()) + (range(2010, 2016), range(2016, 2100)):
                 l = np.array([np.log(r["price_per_bsf"]) for r in ok if not r["exclude_reason"] and r["sale_year"] in era and r["sale_date"] < LIMITS_TO])
                 mid, s = np.median(l), 1.4826 * np.median(np.abs(l - np.median(l)))
                 for r in ok:
                     if r["sale_year"] in era:
-                        r["ppbsf_outlier"] = bool(abs(np.log(r["price_per_bsf"]) - mid) > 3.5 * s)
+                        r["ppbsf_outlier"] = bool(abs(np.log(r["price_per_bsf"]) - mid) > MAD * s)
         # what makes a sale a development site sale at market price (same rules for a site being tested and for its comps)
         for r in out:
             if r["exclude_reason"]:
@@ -252,11 +273,13 @@ def main():
             one = str(r["tax_class_at_sale"] or "").strip().startswith("1") or (not str(r["tax_class_at_sale"] or "").strip() and r["bldgclass_at_sale"][:2] in ("C0", "V0"))
             r["city_value"] = (r["assess_total"] or 0) / (0.06 if one else 0.45)          # the city's market value behind the assessment
             r["exclude_reason"] = ("early_permit" if r["permit_before"] else "overbuilt" if (r["bldgarea"] or 0) > r["bsf"] and r["bldgclass_at_sale"][:1] != "V"      # no buildable SF left to sell
-                                   else "below_city_value" if r["city_value"] and r["sale_price"] < 0.4 * r["city_value"] else None)  # partial interest or not at arm's length
+                                   else "deed: " + DF.problem(DEEDS.get(r["sale_id"])) if "deed" not in SKIP and DF.problem(DEEDS.get(r["sale_id"])) else None)      # never an ordinary sale of the whole lot
+        odd = odd_price([r for r in out if not r["exclude_reason"] and not r["ppbsf_outlier"]])
         for r in out:
-            r["usable_for_model"] = r["exclude_reason"] is None
+            r["usable_for_model"], r["odd_price"] = r["exclude_reason"] is None, r["sale_id"] in odd
         print("cleaning:", dict(Counter(r["exclude_reason"] or ("price outlier" if r["ppbsf_outlier"] else "kept") for r in out)))
-        cols = [c for c in out[0] if c != "_r"]
+        print("priced out of line with similar sales, not used for training or as comps:", len(odd))
+        cols = [c for c in out[0] if c != "_r"]; cx.execute("ALTER TABLE dev_site_sales ADD COLUMN IF NOT EXISTS odd_price boolean DEFAULT false")
         cx.execute(f"DROP TABLE IF EXISTS lot_profiles_sites{TAG}"); cx.execute(f"DROP TABLE IF EXISTS dev_sites{TAG}")
         cx.execute(f"""CREATE TABLE dev_sites{TAG} (LIKE dev_site_sales INCLUDING DEFAULTS, assess_total numeric, assess_land numeric, year_built int, units_res numeric, floors numeric,
                       owner_type text, city_value numeric, overlay boolean, special boolean, split_zone boolean, train_only boolean, fresh boolean, permit_before boolean, PRIMARY KEY (sale_id))""")

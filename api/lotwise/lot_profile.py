@@ -172,19 +172,26 @@ def pca() -> dict:
     return json.loads(PCA_PATH.read_text()) if PCA_PATH.exists() else {}
 
 
-def pcs(p: dict) -> list[float] | None:
-    """Project a PLUTO row onto the lot PCA (same log/standardize steps as the pipeline)."""
+def raw(p: dict) -> list[float] | None:
+    """The raw facts of a PLUTO row the land model reads, each in standard deviations from its average (same steps as the pipeline)."""
     m = pca()
     if not m or not p:
         return None
     prof = profile(p)
     logs, lim = set(m["log_columns"]), float(m.get("clip") or 1e9)
-    z = []
+    out = []
     for c, mu, sd in zip(m["columns"], m["mean"], m["std"]):
         x = float(prof.get(c, 0.0))
-        if c in logs:
-            x = math.log1p(max(x, 0.0))
-        z.append(max(-lim, min(lim, (x - mu) / sd)))
+        out.append(max(-lim, min(lim, ((math.log1p(max(x, 0.0)) if c in logs else x) - mu) / sd)))
+    return out
+
+
+def pcs(p: dict) -> list[float] | None:
+    """Project a PLUTO row onto the lot PCA (same log/standardize steps as the pipeline)."""
+    m = pca()
+    if not m or not p:
+        return None
+    z = raw(p)
     return [sum(a * b for a, b in zip(row, z)) for row in m["components"]]
 
 

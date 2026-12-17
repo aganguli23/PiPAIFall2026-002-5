@@ -1,27 +1,23 @@
-"""The comp model behind every land value (2026-12-14). Land $/BSF is the weighted average of 4 to 8 real sales, each adjusted for how it
-differs from the site. Every number in it is learned from past sales, in a chain of parts (models/chain/chain.py):
+"""The comp model behind every land value (rebuilt 2026-12-16). Land $/BSF is the average of 4 to 8 real sales within 1.5 miles, each adjusted for how it differs from the lot. Every number in it is learned from
+past sales, in a chain of steps (models/chain/chain.py). What each step may look at was settled in a factor study (docs/, models/chain_study): every input has a study, an assessors' standard or a data test behind it.
 
-  1 fundamentals   3 small CatBoost models. log $/BSF a lot's own facts suggest (location, size, density, building, city valuation, own last
-                   sale). A comp's score always comes from a model trained on earlier sales, so it never reflects the comp's own price
-  2 validation     CatBoost. How far a sale is likely to land from this site's true price, judged from the sale's price against its own
-                   fundamentals, its neighborhood, the city's value and its own last sale. Shown as an evidence score, 0 to 100
-  3 adjustment     the share of the fundamentals gap each sale is moved by
-  4 similarity     how much each gap (distance, age, city valuation, zoning...) lowers a sale's weight. A bigger gap can never raise it
-  5 comp average   parts 3 and 4 are trained together through the weighted average itself, on the final price error, with one city model and a
-                   small learned offset for Manhattan, Brooklyn and the other boroughs
+  1 fundamentals   3 small CatBoost models. log $/BSF a lot's own facts suggest, from 147 facts (location, districts, size, density, what stands there, city valuation, own last sale). A past sale's score
+                   always comes from a model trained on earlier sales, so it never reflects that sale's own price
+  2 evidence       CatBoost. How far a sale is likely to land from this lot's true price, judged mostly from its price against its own fundamentals. Shown as an evidence score, 0 to 100
+  3 adjustment     the share of the fundamentals gap each sale is moved by. One share for the whole city, learned every year
+  4 pick, average  the best 4 to 8 sales are kept: the ones that can be trusted (step 2), are close in fundamentals (step 1), recent and near. They count the same. A bigger difference can never help a sale.
+                   Adjusting fixes the error we can estimate, picking recent and nearby sales avoids the error we cannot. Seventeen other comparisons were tried one by one and none improved the value
+                   (models/chain_study/step4_round.py)
 
-Two copies of the whole chain run side by side as a hedge against price shifts: one learned from the last 3.5 years (adapts fast), one from the last 10.5
-(steady). Their scores and adjustments are averaged BEFORE the comps are picked, so the value is the weighted average of exactly the 4 to 8 adjusted sales
-shown. The more the copies disagree, the wider the range.
+Two copies of the whole chain run side by side: one learned from the last 3.5 years (adapts fast), one from the last 10.5 (steady). Their scores and adjustments are averaged BEFORE the sales are picked, so the
+value is the average of exactly the 4 to 8 adjusted sales shown. The more the copies disagree, the wider the range.
 
-A valuation as of a past date uses the models of its time (model_store/years), so the value history has no hindsight. A retrain is phased in over
-the year (blend), so it never shows up as a jump.
+A valuation as of a past date uses the models of its time (model_store/years), so the value history has no hindsight. A retrain is phased in from November to February (blend), so it never shows up as a jump.
 
-Fixed by definition: same borough, at most 5 km and 5 years, frontage over 25 ft, the best 4 sales and up to 8 while a sale still earns 10% of
-the best one's weight. The range widens when the comps disagree or differ more from the site, set to hold about 2 in 3 sales.
+Fixed by definition: same borough, at most 1.5 miles and 5 years, frontage over 25 ft, no sale priced far out of line with similar sales, the best 4 sales and up to 8. A lot with fewer than 4 such sales gets no
+value: its owner is sent to a professional.
 
-Pure Python: the numbers come from model_store/{land_model.json, years/*.json.gz}, installed by models/chain/ship.py and checked
-against the training code by models/chain/parity.py. Comp facts are stored on dev_site_sales as of each sale."""
+Pure Python: the numbers come from model_store/{land_model.json, years/*.json.gz}, installed by models/chain/ship.py and checked against the training code by models/chain/history_check.py."""
 import base64
 import bisect
 import gzip
@@ -40,7 +36,6 @@ from . import comps as C
 STORE = Path(__file__).resolve().parents[1] / "model_store"
 D0 = date(2000, 1, 1)
 NAN = float("nan")
-WIDEST = 5.0                                          # no comp is ever farther than this (km)
 BORO = {"1": "Manhattan", "2": "Bronx", "3": "Brooklyn", "4": "Queens", "5": "Staten Island"}
 GROUPS = {"C": "walkup", "D": "elevator", "S": "mixed", "V": "vacant", "G": "garage", "E": "industrial", "F": "industrial", "L": "industrial", "K": "retail", "O": "office",
           "M": "institution", "W": "institution", "I": "institution", "H": "hotel", "A": "house", "B": "house"}
@@ -87,10 +82,12 @@ def copies(year: int) -> list[dict]:
 
 
 def blend(t: date) -> list[tuple[float, dict]]:
-    """[(weight, copy)] that value a site on day t. A model is retrained every January. So that values do not jump then, the new one is phased in over the year:
-    on January 1 a site is still scored by last January's copies, half way through the year by both alike, at the end only by the new ones."""
-    new = (t - date(t.year, 1, 1)).days / 365.25
-    out = [((1 - new) / 2, m) for m in copies(t.year - 1)] + [(new / 2, m) for m in copies(t.year)]
+    """[(weight, copy)] that value a site on day t. The model is retrained every October, from what was known by October 3, and phased in 25% a month (2026-12-17, before: a little every day) so a value
+    holds for the whole month and never jumps: the new copies count 25% in November, 50% in December, 75% in January and 100% from February 1."""
+    y = t.year + (t.month >= 3)                                                                  # the next switch is complete in February of year y
+    step = 12 * (t.year - (y - 1)) + t.month - 11                                                # 0 in November, 1 in December, 2 in January, 3 in February, below 0 before November
+    new = min(max((step + 1) * 0.25, 0.0), 1.0) if step >= 0 else 0.0
+    out = [((1 - new) / 2, m) for m in copies(y - 1)] + [(new / 2, m) for m in copies(y)]
     return [(w, m) for w, m in out if w > 0]
 
 
@@ -136,11 +133,12 @@ def lot_facts(rows: list[dict], bsf: float, bsf_qah: float) -> dict:
     main = max(rows, key=lambda r: num(r.get("lotarea"))) if rows else {}
     cls = main.get("bldgclass")
     gsf = 0.0 if group(cls) == "vacant" else sum(num(r.get("bldgarea")) for r in rows)
-    pcs = LP.pcs(main) if main else None
+    z = LP.raw(main) if main else None
     return {"cls": cls, "gsf": gsf, "city_value": sum(city_value(num(r.get("assesstot")), r.get("bldgclass")) for r in rows), "year_built": num(main.get("yearbuilt")),
             "homes": sum(num(r.get("unitsres")) for r in rows), "land": sum(num(r.get("lotarea")) for r in rows), "lots": max(len(rows), 1),
             "far_up": math.log(max(bsf_qah or 0, bsf) / bsf) if bsf else 0.0, "overlay": 1.0 if main.get("overlay1") else 0.0, "special": 1.0 if main.get("spdist1") else 0.0,
-            "pcs": [round(x, 5) for x in pcs] if pcs else None, "model": model()["version"]}
+            "assess_land": sum(num(r.get("assessland")) for r in rows),
+            "raw": [round(x, 5) for x in z] if z else None, "model": model()["version"]}
 
 
 def facts_of(subject: dict) -> dict:
@@ -156,8 +154,11 @@ def facts_of(subject: dict) -> dict:
     if not f:
         f = subject["facts"] = lot_facts([row] if row else [], num(subject.get("bsf")), num(subject.get("bsf_qah")))
     else:
-        pcs = LP.pcs(row) if row else None
-        f.update(pcs=[round(x, 5) for x in pcs] if pcs else None, model=model()["version"])
+        for k, v in lot_facts([row] if row else [], num(subject.get("bsf")), num(subject.get("bsf_qah"))).items():
+            f.setdefault(k, v)                                                                    # facts that came in with a later model
+        f.pop("pcs", None)
+        z = LP.raw(row) if row else None
+        f.update(raw=[round(x, 5) for x in z] if z else None, model=model()["version"])
     return f
 
 
@@ -218,7 +219,7 @@ def site(subject: dict, t: date) -> dict:
     digit = str(subject.get("bbl") or "0")[:1]
     boro = BORO.get(digit) or subject.get("borough") or ""
     cls = group(f.get("cls"))
-    asis = NAN
+    asis = NAN                                                     # what the lot is worth with its current building: an owner will not sell for less than that
     if f["gsf"] >= 300 and cls != "vacant":
         asis = building_psf(digit, cls if cls in model()["building_classes"] else "other", subject["lat"], subject["lon"], t) + math.log(f["gsf"] / bsf)
     lv, trend = market(boro, t)
@@ -234,11 +235,11 @@ def site(subject: dict, t: date) -> dict:
 
 # ---------------------------------------------------------------- the comp pool
 def pool(subject: dict, t: date, exclude_bbl: str | None = None, exclude_ids=()) -> list[dict]:
-    """Every sale that may be a comp: same borough, within 5 km and 5 years, sold and permitted before t. The model picks among them."""
-    cap, lat, lon = WIDEST, subject["lat"], subject["lon"]
+    """Every sale that may be a comp: same borough, within 1.5 miles and 5 years, sold and permitted before t, not priced out of line with similar sales. The model picks among them."""
+    cap, lat, lon = model()["limit_km"], subject["lat"], subject["lon"]
     rows = db.all(f"""SELECT sale_id, sale_date, nta_code, borough_name, primary_bbl, zonedist1, zoning_family, sale_price, land_sf, bsf, max_far, price_per_bsf,
-                            lots_in_sale, lotfront::float8 lotfront, first_permit_date, permit_types, bldgclass_at_sale, subway_dist_m, lat, lon, l_asis, l_city, l_fund, {", ".join(m["fund"] for m in model()["models"] if m["fund"] != "l_fund")}, l_pcs, built_ratio, l_own, own_years, homes
-                     FROM dev_site_sales WHERE usable_for_model AND NOT ppbsf_outlier AND borough_name = %s AND lat BETWEEN %s AND %s AND lon BETWEEN %s AND %s
+                            lots_in_sale, lotfront::float8 lotfront, first_permit_date, permit_types, bldgclass_at_sale, subway_dist_m, lat, lon, l_city, l_fund, {", ".join(m["fund"] for m in model()["models"] if m["fund"] != "l_fund")}, built_ratio, l_own, own_years, homes, l_site
+                     FROM dev_site_sales WHERE usable_for_model AND NOT ppbsf_outlier AND NOT coalesce(odd_price, false) AND borough_name = %s AND lat BETWEEN %s AND %s AND lon BETWEEN %s AND %s
                        AND sale_date < %s AND sale_date >= %s AND first_permit_date < %s AND coalesce(lotfront, 0) >= 25 AND NOT (sale_id = ANY(%s))
                        AND primary_bbl IS DISTINCT FROM %s""",
                   (BORO.get(str(subject.get("bbl") or "")[:1]) or subject.get("borough"), lat - cap / 111.2, lat + cap / 111.2, lon - cap / 84.3, lon + cap / 84.3,
@@ -274,13 +275,13 @@ GAP = {  # (site, its numbers, comp, date) -> gap. Missing values get the same f
     "both_open_land": lambda q, s, c, t: float(group(c.get("bldgclass_at_sale")) in OPEN and s["cls"] in OPEN),
     "built_gap": lambda q, s, c, t: abs(num(c.get("built_ratio")) - s["ratio"]),
     "assess_gap": lambda q, s, c, t: _gap(c.get("l_city"), s["city"], 0.7),
-    "asis_gap": lambda q, s, c, t: _gap(c.get("l_asis"), s["asis"], 0.3, 1.0),
-    "profile_gap": lambda q, s, c, t: math.sqrt(sum((a - b) ** 2 for a, b in zip(c["l_pcs"], s["f"]["pcs"]))) if c.get("l_pcs") and s["f"].get("pcs") else model()["profile_gap"],
     "fundamentals_gap": lambda q, s, c, t: _gap(c.get("l_fund"), s.get("fundamentals"), 0.35),
 }
 OPEN = ("vacant", "garage")
 
 
+GAPS = ["dist_km", "years_before", "size_gap", "land_gap", "front_gap", "far_gap", "same_nta", "same_family", "same_zone", "price_level_gap", "subway_gap", "foot_gap", "permit_lag", "lots_in_sale", "comp_vacant", "same_class",
+        "both_open_land", "built_gap", "assess_gap", "asis_gap", "profile_gap", "fundamentals_gap"]      # the order of the training code
 ALIKE = {"same_nta", "same_family", "same_zone", "same_class", "both_open_land"}     # 1 = alike, so they count the other way round
 
 
@@ -288,12 +289,29 @@ def _f(v) -> float:
     return NAN if v is None else float(v)
 
 
-def validation_inputs(subject: dict, s: dict, c: dict, t: date, gaps: list[float]) -> list[float]:
-    """What the validation model looks at: facts about the sale, then its gaps to the site. Same order as chain.VN and chain.SIM."""
+@lru_cache(maxsize=1)
+def _needed() -> list[str]:
+    """The gaps steps 2 and 4 really use, and the ones the reason next to a sale is written from."""
+    m = model()
+    return list(dict.fromkeys(["price_level_gap", "size_gap", "far_gap", "assess_gap", "same_family"] + [k for ks in m["topics"].values() for k in ks] + [GAPS[j - 18] for j in m["inputs"]["sale"] if 18 <= j < 45] + ["dist_km", "years_before"]))
+
+
+def _topics(f: dict, scale: dict) -> list[float]:
+    """One number per topic: the average of its gaps, each in units of its usual spread. Distance, date, sizes and the fundamentals gap count on a log scale."""
+    m = model()
+    unit = {k: (math.log(f[k] + 0.1) if k in m["log"] else -f[k] if k in ALIKE else f[k]) / scale[k] for ks in m["topics"].values() for k in ks}
+    return [sum(unit[k] for k in ks) / len(ks) for ks in m["topics"].values()]
+
+
+def validation_inputs(s: dict, c: dict, t: date, f: dict) -> list[float]:
+    """What step 2 looks at: the sale's price against what is known about it, a few gaps to the lot, and the sale's own facts (l_site, stored in the same order). Same order as universe.json."""
     y = math.log(max(num(c.get("price_per_bsf")), 1))
-    return [y - _f(c.get("l_fund")), y - _f(s["levels"].get(c.get("nta_code"))), y - _f(c.get("l_city")), y - _f(c.get("l_asis")), y - _f(c.get("l_own")), _f(c.get("own_years")), y, num(c.get("lots_in_sale"), 1),
-            max((c["first_permit_date"] - c["sale_date"]).days, 0) / 365.25 if c.get("first_permit_date") else 0.0, math.log(max(num(c.get("bsf")), 1)), num(c.get("max_far")), num(c.get("built_ratio")), math.log(max(num(c.get("sale_price")), 1)),
-            float(group(c.get("bldgclass_at_sale")) == "vacant"), num(c.get("homes")), (t - c["sale_date"]).days / 365.25, float(c.get("borough_name") == "Manhattan"), float(c.get("borough_name") == "Brooklyn")] + gaps
+    own = [y - _f(c.get("l_fund")), y - _f(s["levels"].get(c.get("nta_code"))), y - _f(c.get("l_city")), NAN, y - _f(c.get("l_own")), _f(c.get("own_years")), y, num(c.get("lots_in_sale"), 1),
+           max((c["first_permit_date"] - c["sale_date"]).days, 0) / 365.25 if c.get("first_permit_date") else 0.0, math.log(max(num(c.get("bsf")), 1)), num(c.get("max_far")), num(c.get("built_ratio")), math.log(max(num(c.get("sale_price")), 1)),
+           float(group(c.get("bldgclass_at_sale")) == "vacant"), num(c.get("homes")), (t - c["sale_date"]).days / 365.25, float(c.get("borough_name") == "Manhattan"), float(c.get("borough_name") == "Brooklyn")]
+    use = model()["inputs"]["sale"]
+    head = [own[j] if j < 18 else (-f[GAPS[j - 18]] if GAPS[j - 18] in ALIKE else f[GAPS[j - 18]]) for j in use if j < 45]
+    return head + [_f(v) for v in c.get("l_site") or [None] * (len(use) - len(head))]
 
 
 def score(subject: dict, s: dict, rows: list[dict], t: date) -> None:
@@ -305,13 +323,13 @@ def score(subject: dict, s: dict, rows: list[dict], t: date) -> None:
         c["parts"], c["todo"], c["evidence"], gaps = [], [], None, []
         for m, fund in zip(ms, s["funds"]):
             q, cc = {**s, "fundamentals": fund}, {**c, "l_fund": c.get(m["fund"])}
-            f = {k: GAP[k](subject, q, cc, t) for k in m["gaps"]}
-            x = [-f[k] if k in ALIKE else f[k] for k in m["gaps"]] + [math.log(f[k] + 0.1) for k in m["curves"]]
+            f = {k: GAP[k](subject, q, cc, t) for k in _needed()}
+            z = _topics(f, m["scale"])
             h = cc["l_fund"]
             g = fund - float(h) if h is not None and ok(fund) else 0.0                            # above 0: the site is the better one
             lo, hi = m["gap_limits"]
-            c["parts"].append([-sum((v - mu) / d * w for v, mu, d, w in zip(x, m["mean"], m["sd"], m["weights"][a])), m["share"][a] * min(max(g, lo), hi)])
-            c["todo"].append((q, cc, x))
+            c["parts"].append([-sum((v - mu) / d * w for v, mu, d, w in zip(z, m["mean"], m["sd"], m["weights"][a])), m["share"][a] * min(max(g, lo), hi)])
+            c["todo"].append((q, cc, f))
             gaps.append(abs(g))
             c["factors"] = f
         c["differs"], c["adjust"] = sum(w * g for w, g in zip(ws, gaps)), sum(w * p[1] for w, p in zip(ws, c["parts"]))
@@ -329,8 +347,8 @@ def score(subject: dict, s: dict, rows: list[dict], t: date) -> None:
             c["score"] = -60.0 + bound[id(c)]                                                     # cannot make it even with a perfect score
             continue
         ev = []
-        for p, m, (q, cc, x) in zip(c["parts"], ms, todo):
-            n = min(max(m["run_validation"](validation_inputs(subject, q, cc, t, x)), m["noise"][0]), m["noise"][-1])
+        for p, m, (q, cc, f) in zip(c["parts"], ms, todo):
+            n = min(max(m["run_validation"](validation_inputs(q, cc, t, f)), m["noise"][0]), m["noise"][-1])
             ev.append(100 * (1 - bisect.bisect_left(m["noise"], n) / (len(m["noise"]) - 1)))
             p[0] -= cost(m, n)
         c["evidence"], c["score"] = round(sum(w * v for w, v in zip(ws, ev))), sum(w * p[0] for w, p in zip(ws, c["parts"]))
@@ -361,7 +379,7 @@ def disagreement(chosen: list[dict]) -> float:
 def reason(c: dict) -> str:
     f = c.get("factors") or {}
     bits = [f"{f.get('dist_km', 0):.1f} km away"]
-    for key, lim, text in (("fundamentals_gap", .2, "similar fundamentals"), ("price_level_gap", .12, "similar land prices nearby"), ("size_gap", .4, "similar buildable size"), ("far_gap", .5, "similar density allowed"), ("assess_gap", .4, "similar city valuation"), ("asis_gap", .35, "similar building on it"), ("years_before", 1, "recent sale")):
+    for key, lim, text in (("fundamentals_gap", .2, "similar fundamentals"), ("price_level_gap", .12, "similar land prices nearby"), ("size_gap", .4, "similar buildable size"), ("far_gap", .5, "similar density allowed"), ("assess_gap", .4, "similar city valuation"), ("years_before", 1, "recent sale")):
         if f.get(key, 9) < lim:
             bits.append(text)
     if f.get("same_family"):
@@ -381,7 +399,11 @@ def fundamentals(subject: dict, s: dict, t: date) -> list[float]:
     v = {"lat": subject["lat"], "lon": subject["lon"], "day": (t - D0).days, "lbsf": s["lbsf"], "lland": s["land"], "lfront": s["front"], "far": s["far"], "far_up": f["far_up"], "ratio": s["ratio"], "asis": s["asis"], "lav": s["city"],
          "lots": f["lots"], "subway": num(subject.get("subway_dist_m")), "lped": s["foot"], "overlay": f["overlay"], "special": f["special"], "units": f["homes"], "built": f["year_built"]}
     x = [float(v[k]) for k in model()["site_inputs"]] + [s["level"], s["last"], s["last_years"], s["trend"]] + [float(s["cls"] == k) for k in SITE_CLASSES] + [float(s["boro"] == b) for b in ("Manhattan", "Brooklyn", "Queens", "Bronx")]
-    x += [float(p) for p in (f.get("pcs") or [0.0] * model()["components"])][: model()["components"]]
+    x += [0.0] * 28                                                                              # the 28 blends of the profile, no longer used: the raw facts took their place
+    fam = s["family"]
+    x += [0.0, f["assess_land"] / max(f["assess_land"], f["city_value"] * .45, 1) if f["city_value"] > 0 else NAN, 0.0, 0.0, 0.0, float(fam == "Residential"), float(fam == "Commercial"), float(fam == "Manufacturing"), 0.0]
+    x += f.get("raw") or [0.0] * model()["raw_facts"]
+    x = [float(x[k]) for k in model()["inputs"]["site"]]
     return [sum(run(x) for run in m["run_site"]) / len(m["run_site"]) for _, m in blend(t)]
 
 

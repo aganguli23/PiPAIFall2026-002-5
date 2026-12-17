@@ -233,8 +233,6 @@ input.tiny { width: 80px; padding: 4px 6px; }
 .results .tabs a.on small { color: #dfe7f1; }
 .results .actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 14px; }
 .results .warnings { margin-top: 10px; }
-.conf { display: inline-block; margin-left: 8px; padding: 2px 9px; border-radius: 10px; font-size: 12px; font-weight: 600; }
-.conf.high { background: #e3f6ea; color: #1e7b45; } .conf.medium { background: #fff4dc; color: #8a6100; } .conf.low { background: #fde8e6; color: #a5281b; }
 .row-between { display: flex; justify-content: space-between; align-items: center; }
 .steps { list-style: none; padding: 0; margin: 8px 0 0; counter-reset: st; }
 .steps li { display: flex; justify-content: space-between; gap: 16px; padding: 10px 0; border-bottom: 1px solid #eef1f5; counter-increment: st; }
@@ -324,12 +322,24 @@ svg.hist .ask { stroke: var(--red); stroke-width: 1.5; stroke-dasharray: 6 4; }
 .option.soft { border-style: dashed; }
 .option.soft .ovalue { font-size: 19px; font-weight: 600; }
 .starttag { display: inline-block; margin-left: 8px; padding: 2px 8px; border-radius: 10px; background: #eef2f7; color: var(--muted); font-size: 11px; font-weight: 600; vertical-align: middle; }
-.pro.sponsored { border-style: dashed; background: #fff; }
-/* the best-matched broker and the call buttons (2026-12-14) */
-.pro.top { border: 2px solid var(--accent); background: #fff; box-shadow: 0 2px 10px rgba(0,0,0,.06); padding-top: 0; overflow: hidden; }
-.pro.top .bestmatch { margin: 0 -11px 6px; padding: 4px 11px; background: var(--accent); color: #fff; font-size: 12px; font-weight: 700; letter-spacing: .02em; }
-.pro-cta { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin: 6px 0 2px; }
-.pro-cta .button { text-decoration: none; }
+/* brokers: their own section on top, accented, with call buttons (2026-12-16) */
+.card.brokers { border: 2px solid var(--navy); }
+.broker-list { list-style: none; padding: 0; margin: 12px 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(270px, 1fr)); gap: 14px; }
+.broker { display: flex; flex-direction: column; gap: 8px; padding: 16px; border: 1px solid #c9d8ea; border-radius: 10px; background: #eef4fb; }
+.broker-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-size: 17px; color: var(--navy); }
+.broker-n { flex: none; width: 28px; height: 28px; border-radius: 50%; background: var(--navy); color: #fff; font-size: 14px; font-weight: 700; display: grid; place-items: center; }
+.broker-head .starttag { margin-left: 0; }
+.broker-why { font-weight: 600; }
+.broker-actions { display: flex; gap: 8px; margin-top: auto; padding-top: 4px; }
+.broker-actions .button { margin: 0; text-align: center; white-space: nowrap; }
+.broker-actions .call { flex: 1; }
+.broker.sponsored { border-style: dashed; }
+.starttag.paid { background: #fef3c7; color: #7a4b00; }
+.auction { margin: 18px 0 12px; padding: 14px 16px; border: 1px solid var(--line, #d9e1ea); border-radius: 10px; }
+.auction-groups { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 24px; margin-top: 10px; }
+.auction table { width: 100%; margin-top: 8px; font-size: 13px; }
+.auction td { padding: 6px 8px 6px 0; }
+.auction tr.won td { font-weight: 700; color: #0f6b54; }
 
 /* from the team repo (2026-12-14): a reason for a $0 value, what each comp does to the value, comp filters, comparing lots */
 .result .zero { max-width: 640px; }

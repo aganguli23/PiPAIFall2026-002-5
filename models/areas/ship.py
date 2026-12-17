@@ -42,7 +42,7 @@ def main(R=None, nl=0):
         cur.execute("DROP TABLE IF EXISTS building_sales"); cur.execute("CREATE TABLE building_sales (bbl text, boro char(1), d date, price bigint, lpsf real, cls text, lat real, lon real)")
         with cur.copy("COPY building_sales FROM STDIN") as cp:
             for i in range(len(z["bbl"])): cp.write_row((str(z["bbl"][i]), str(z["bbl"][i])[0], K.D0 + timedelta(int(z["day"][i])), int(z["price"][i]), float(np.log(ps[i])) if good[i] else None, str(z["cls"][i]), float(z["lat"][i]), float(z["lon"][i])))
-        cur.execute("CREATE INDEX building_sales_bbl ON building_sales (bbl)"); cur.execute("CREATE INDEX building_sales_near ON building_sales (boro, cls, d)"); mine = ("l_asis", "l_city", "l_fund", "l_pcs", "built_ratio", "l_own", "own_years", "homes", "l_fund_short")
+        cur.execute("CREATE INDEX building_sales_bbl ON building_sales (bbl)"); cur.execute("CREATE INDEX building_sales_near ON building_sales (boro, cls, d)"); mine = ("l_asis", "l_city", "l_fund", "l_pcs", "built_ratio", "l_own", "own_years", "homes", "l_fund_short", "l_site")
         for c in ("l_asis real", "l_city real", "l_fund real", "l_pcs real[]", "built_ratio real"): cur.execute(f"ALTER TABLE dev_site_sales ADD COLUMN IF NOT EXISTS {c}")
         cur.execute("UPDATE dev_site_sales SET usable_for_model = false, exclude_reason = coalesce(exclude_reason, 'not_in_current_universe')")
         keep = [r["column_name"] if isinstance(r, dict) else r[0] for r in cur.execute("SELECT column_name FROM information_schema.columns WHERE table_name = 'dev_site_sales' AND column_name <> 'cluster' AND NOT column_name = ANY(%s)", (list(mine),)).fetchall()]

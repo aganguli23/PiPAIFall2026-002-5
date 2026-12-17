@@ -1,6 +1,6 @@
 // Value math the results page does in the browser (2026-12-14). Mirrors api/lotwise/engines/devsite.py.
 
-// The land $/BSF is the weighted geometric mean of the included comps' adjusted $/BSF. Dropping one comp renormalises the others'
+// The land $/BSF is the geometric mean of the included comps' adjusted $/BSF. Dropping one comp renormalises the others'
 // weights (the same softmax over fewer comps), so its effect is exact, before the comp picker fills the gap with another sale.
 // Returns { sale_id: fractional change in land $/BSF if that comp alone were dropped }.
 export function dropImpact(comps) {

@@ -11,7 +11,7 @@ One clock: the model used in year v learns, in every part, from the WINDOW (7) y
 permits known 90 days before that January. Scores that part 2 gives to the sites parts 3 to 5 train on are cross fitted over time blocks, so no part is trained
 on a score that already knew the answer. (windows.py compares other lengths. The design itself was chosen on 2016 to 2020.)
 Fixed by definition, not learned: same borough, 5 km and 5 years at most, frontage over 25 ft, 4 to 8 comps."""
-import pickle, sys
+import json, pickle, sys
 import multiprocessing as mp
 from pathlib import Path
 import numpy as np
@@ -19,10 +19,14 @@ from joblib import Parallel, delayed
 from scipy.optimize import minimize
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "areas"))
 from walk import *
+from walk import sites as _sites
 PRE, TEST = range(2016, 2021), range(2021, 2025); MID = D(2019, 1, 1); g_ = lambda e: 100 * np.expm1(np.nanmedian(np.abs(e))); mae = lambda e: float(np.nanmean(np.abs(e)))
 DIFF = ["fundamentals", "lbsf", "lland", "lfront", "far", "far_up", "ratio", "asis", "lav", "lots", "level", "vacant", "time"]          # site minus comp
 CURVE = ["dist_km", "years_before", "size_gap", "front_gap", "fundamentals_gap"]                                                     # also in logs, so the data can choose the shape
 SIM = GAPS + [f"log {k}" for k in CURVE]
+# The factor universe, settled on 2003 to 2015 sales (2026-12-16, chain_study/): which inputs each step may use, by position in the full lists. Every one has a study, a standard or a data test behind it. Written by universe.py
+UNI = json.loads((Path(__file__).resolve().parent / "universe.json").read_text())
+LIMIT = UNI["limit_km"]; TOPICS = UNI["topics"]; LOGS = UNI["log"]                                                # no sale farther than 1.5 miles. Step 4 compares two lots on topics, each with one voice
 F = {}; WINDOW = 7; BY_YEAR = {}                    # BY_YEAR: every year's fundamentals model of the last fundamentals() call
 def learn(v, day, known):
     """the sales a model used in year v may learn from"""
@@ -32,7 +36,8 @@ def flat(Q, i, h, hs=None):
     """one row per (site, possible comp): gaps, differences, comp facts. hs: scores of the sites, when they differ from their scores as comps"""
     hs = h[i] if hs is None else hs
     n = np.array([len(q["c"]) for q in Q]); s = np.repeat(np.arange(len(Q)), n); c = np.concatenate([q["c"] for q in Q]); si = i[s]; t = np.repeat([q["t"] for q in Q], n); X = np.concatenate([q["X"] for q in Q]).astype(np.float64)
-    nz = lambda v: np.where(np.isfinite(v), v, 0); g = hs[s] - h[c]; X = np.column_stack([X, np.where(np.isfinite(g), np.abs(g), .35)]); X = np.hstack([X, np.log(X[:, [GAPS.index(k) for k in CURVE]] + .1)]); flip = np.array([-1. if k in ALIKE else 1. for k in SIM]); X *= flip
+    global S_OF
+    S_OF = s; nz = lambda v: np.where(np.isfinite(v), v, 0); g = hs[s] - h[c]; X = np.column_stack([X, np.where(np.isfinite(g), np.abs(g), .35)]); X = np.hstack([X, np.log(X[:, [GAPS.index(k) for k in CURVE]] + .1)]); flip = np.array([-1. if k in ALIKE else 1. for k in SIM]); X *= flip
     lv = np.concatenate([[K.LV[q["t"]].get(m, np.nan) for m in A["nta"][q["c"]]] for q in Q]); ls = np.repeat([K.LV[q["t"]].get(A["nta"][a], np.nan) for q, a in zip(Q, i)], n); vac = (A["cls"] == "vacant").astype(float); age = (t - A["day"][c]) / 365.25
     dd = np.column_stack([nz(g)] + [nz(A[k][si] - A[k][c]) for k in DIFF[1:10]] + [nz(ls - lv), vac[si] - vac[c], age]); dd[:, 4] = np.clip(dd[:, 4], -8, 8)
     y = A["y"][c]; own = np.full(len(A["y"]), np.nan); ow = own.copy()
@@ -41,7 +46,16 @@ def flat(Q, i, h, hs=None):
         if z: own[k], ow[k] = np.log(z[1] / A["bsf"][k]), (A["day"][k] - z[0]) / 365.25
     F.update(own=own, own_years=ow)
     V = np.column_stack([y - h[c], y - lv, y - A["lav"][c], y - A["asis"][c], y - own[c], ow[c], y, A["lots"][c], np.maximum(A["permit"][c] - A["day"][c], 0) / 365.25, A["lbsf"][c], A["far"][c], A["ratio"][c], np.log(A["price"][c]), vac[c], A["units"][c], age, A["boro"][c] == "Manhattan", A["boro"][c] == "Brooklyn"]).astype(float)
-    return dict(n=n, s=s, c=c, X=X, D=dd, y=y, V=V, a=np.array([q["a"] for q in Q]), st=np.r_[0, np.cumsum(n)[:-1]])
+    tp, sc = topics(X)
+    return dict(n=n, s=s, c=c, X=X, TP=tp, scale=sc, D=dd, y=y, V=V, a=np.array([q["a"] for q in Q]), st=np.r_[0, np.cumsum(n)[:-1]])
+def topics(X):
+    """(one number per topic and pair: the average of its gaps, each divided by its usual spread, the spreads). Distance, date, sizes and the fundamentals gap count on a log scale. The spreads are fixed on sites before 2008"""
+    old = F["day"][S_OF] < D(2008, 1, 1); out, sc = [], {}
+    for t, ks in TOPICS.items():
+        M = []
+        for k in ks: g = X[:, GAPS.index(k)]; g = np.log(g + .1) if k in LOGS else g; sc[k] = max(float(g[old].std()), 1e-9); M.append(g / sc[k])
+        out.append(np.mean(M, 0))
+    return np.column_stack(out), sc
 VN = ["price vs fundamentals", "price vs neighborhood", "price vs city value", "price vs building value", "price vs own last sale", "years since own last sale", "price per BSF", "lots in sale", "permit lag", "size", "density", "built ratio", "total price", "vacant", "homes", "age of sale", "Manhattan", "Brooklyn"]
 
 def rows(ids):
@@ -51,7 +65,7 @@ def rows(ids):
 def recency(ids):
     """training weight of every site: all the same, unless F["rec"] (a function of ids) is set by a test"""
     return F["rec"](ids) if F.get("rec") else np.ones(len(ids))
-def seen(r, pair): return np.hstack([F["V"][r], F["X"][r]]) if pair else F["V"][r]
+def seen(r, pair): return np.hstack([F["V"][r], F["X"][r], SALE["x"][F["c"][r]]])[:, UNI["sale"]] if pair else F["V"][r]
 def noise_fit(ids, pair=False, k=30):
     """target: log distance between the site's price and this sale's, each measured against its own fundamentals, on the k closest sales of every site"""
     from catboost import CatBoostRegressor
@@ -61,19 +75,21 @@ def validation(v, pair=False):
     """(scores of every row of the sites year v trains on, cross fitted over 4 time blocks, and of the sites of year v; the model)"""
     T = np.nonzero(learn(v, F["day"], F["known"]) & (F["day"] >= D(K.FROM + 2, 1, 1)) & (F["n"] >= 4))[0]; N = np.nonzero((F["day"] >= D(v, 1, 1)) & (F["day"] < D(v + 1, 1, 1)) & (F["n"] >= 4))[0]; q = np.full(len(F["s"]), np.nan); bl = np.array_split(T, 4)
     for b in bl: r = rows(b); q[r] = noise_fit(np.setdiff1d(T, b), pair).predict(seen(r, pair))
-    m = noise_fit(T, pair); r = rows(N); q[r] = m.predict(seen(r, pair)); return v, T, N, q, m
+    m = noise_fit(T, pair); r = rows(N)
+    if len(r): q[r] = m.predict(seen(r, pair))
+    return v, T, N, q, m
 
 # ---- parts 3 to 5, trained together
 def segment(ids):
     r = rows(ids); n = F["n"][ids]; return r, n, np.r_[0, np.cumsum(n)[:-1]], np.repeat(np.arange(len(ids)), n)
 def top(s, st, n, qi, k):
     o = np.lexsort((-s, qi)); pos = np.arange(len(s)) - st[qi]; return o[pos < k]
-def weigh(s, y, worth=.1):
-    """the best 4, up to 8 while a comp earns `worth` of the best one's weight"""
-    o = np.argsort(-s, kind="stable")[:8]; w = np.exp(s[o] - s[o[0]]); k = max(4, int((w >= worth).sum())); o, w = o[:k], w[:k]; return o, w / w.sum()
+def weigh(s, y, worth=.1, equal=True):
+    """the best 4, up to 8 while a comp earns `worth` of the best one's weight. The picked sales then count the same: learned weights were no better (final_test.py)"""
+    o = np.argsort(-s, kind="stable")[:8]; w = np.exp(s[o] - s[o[0]]); k = max(4, int((w >= worth).sum())); o, w = o[:k], w[:k]; return o, np.full(k, 1 / k) if equal else w / w.sum()
 
 def design(r, q, cfg):
-    X = F["X"][r]; c = {"fund": [0], "facts": list(range(10)), "all": list(range(len(DIFF))), "drift": [0, len(DIFF)]}[cfg["adj"]]      # facts: everything but neighborhood level, vacancy and time
+    X = F["TP"][r]; c = {"fund": [0], "facts": list(range(10)), "all": list(range(len(DIFF))), "drift": [0, len(DIFF)]}[cfg["adj"]]      # facts: everything but neighborhood level, vacancy and time
     return np.column_stack([X] + [q[k][r] for k in cfg["val"]]) if cfg["val"] else X, F["D"][r][:, c]
 def train(T, q, cfg):
     """city weights and adjustments plus an offset per area. Huber loss on the final value, ridge toward zero"""
@@ -103,10 +119,21 @@ def value_(N, q, M):
         out[j] = p - F["a"][a], len(o), np.sqrt(w @ (yy - p) ** 2), w @ np.abs(X[o, 0]), w @ np.abs(X[o, 1]), w @ np.abs(yy - F["y"][r[o]]), w @ np.abs(F["D"][r[o], 0])
     return out
 
+SALE = {}
+def site_table(Q, i):
+    """every input step 1 may use, for every sale as of 90 days before it. The same facts of a past sale are kept in SALE for step 2"""
+    TR = S2.trend_table([q["t"] for q in Q]); X = np.array([S2.direct_x(q["i"], q["t"], K.LV[q["t"]], TR) for q in Q], float)
+    with np.errstate(all="ignore"): ls = np.where(A["fmv"] > 0, A["fmv_land"] / np.maximum(np.maximum(A["fmv_land"], A["fmv"] * .45), 1), np.nan)
+    z = lambda *k: np.isin(A["fam"], k).astype(float); ow = lambda *k: np.isin(A["owner"], k).astype(float); no = np.zeros(len(i)); raw = A["Z"].astype(float)
+    x = np.full((len(A["y"]), 63), np.nan); x[i] = X[:, :63]; SALE["x"] = np.column_stack([x, A["split"], ow("company"), ow("nonprofit", "public", "estate"), z("Manufacturing"), z("Commercial"), raw])
+    return np.column_stack([X, A["split"][i], ls[i], no, no, no, z("Residential")[i], z("Commercial")[i], z("Manufacturing")[i], no, raw[i]])
+def sites(*a):
+    """every lot with the sales that may ever be its comp: within LIMIT, and none priced out of line with similar sales. Those also teach the model nothing (known: never), but their lots are still valued"""
+    Q, i, day, known, ar = _sites(*a); Q = [{**q, "c": q["c"][m], "X": q["X"][m], "y": q["y"][m]} for q in Q for m in [(q["X"][:, 0] <= LIMIT) & ~A["odd"][q["c"]]]]; return Q, i, day, np.where(A["odd"][i], 10 ** 9, known), ar
 def fundamentals(Q, i, day, known):
     """part 1 for every sale: the year's own window model scores the year's sales. Returns the scores, and the newest model"""
-    TR = S2.trend_table([q["t"] for q in Q]); X = np.array([S2.direct_x(q["i"], q["t"], K.LV[q["t"]], TR) for q in Q], float); y = np.array([q["a"] for q in Q]); h = np.full(len(A["y"]), np.nan)
-    def one(v): t, b = learn(v, day, known), (day >= D(v, 1, 1)) & (day < D(v + 1, 1, 1)); m = LEARN["CatBoost"]().fit(X[t], y[t]); return b, m.predict(X[b]), m
+    X = site_table(Q, i)[:, UNI["site"]]; y = np.array([q["a"] for q in Q]); h = np.full(len(A["y"]), np.nan)
+    def one(v): t, b = learn(v, day, known), (day >= D(v, 1, 1)) & (day < D(v + 1, 1, 1)); m = LEARN["CatBoost"]().fit(X[t], y[t]); return b, m.predict(X[b]) if b.any() else np.empty(0), m
     BY_YEAR.clear()
     for v, (b, p, m) in zip(range(K.FROM + 2, NOW + 1), Parallel(4, prefer="threads")(delayed(one)(v) for v in range(K.FROM + 2, NOW + 1))): h[i[b]] = p; BY_YEAR[v] = m
     return h, m, X

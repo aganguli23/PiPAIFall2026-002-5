@@ -76,10 +76,14 @@ def direct_x(i, t, lv, TR):
     """facts for the direct model: the site alone, no comps"""
     last = own_last(i, t); return [t if k == "day" else A[k][i] for k in DIRECT] + [lv.get(A["nta"][i], np.nan), np.log(last[1] / A["bsf"][i]) if last else np.nan, (t - last[0]) / 365.25 if last else np.nan, TR.get((A["boro"][i], t // 30), 0.)] + [float(A["cls"][i] == x) for x in CLASSES[:9]] + [float(A["boro"][i] == b) for b in ("Manhattan", "Brooklyn", "Queens", "Bronx")] + list(A["pc"][i][:28])
 
+SEEDS = 3                                                        # the same model with 3 random seeds, averaged. 30 was tried on 2026-12-16: steadier scores, no better prices
 class Direct(Trees):
     def fit(s, X, y):
         from catboost import CatBoostRegressor
-        s.ms = [CatBoostRegressor(loss_function="MAE", iterations=600, depth=5, learning_rate=.05, l2_leaf_reg=10, random_seed=k, verbose=0, thread_count=4).fit(X, y) for k in range(3)]; return s
+        import hashlib, os, pickle                                # fitted models are kept by their exact data, so the test and the install do not train them twice
+        d = K.CACHE / "err" / "site_models"; d.mkdir(exist_ok=True); f = d / (hashlib.md5(np.ascontiguousarray(X).tobytes() + np.ascontiguousarray(y).tobytes()).hexdigest() + f"_{SEEDS}.pkl")
+        if f.exists(): s.ms = pickle.load(open(f, "rb")); return s
+        s.ms = [CatBoostRegressor(loss_function="MAE", iterations=600, depth=5, learning_rate=.05, l2_leaf_reg=10, random_seed=k, verbose=0, thread_count=3).fit(X, y) for k in range(SEEDS)]; pickle.dump(s.ms, open(f"{f}.part{os.getpid()}", "wb")); os.replace(f"{f}.part{os.getpid()}", f); return s
 
 def audit(names, X, r, day):
     q = day // 91; u = [x for x in np.unique(q) if (q == x).sum() >= 25]; Y = np.array([[spearmanr(X[q == x, j], r[q == x], nan_policy="omit")[0] if np.isfinite(X[q == x, j]).sum() > 12 and np.nanstd(X[q == x, j]) > 0 else np.nan for j in range(len(names))] for x in u], float)
