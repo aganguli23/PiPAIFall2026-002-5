@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { dropImpact } from "../src/valuemath.js";
+import { dropImpact, netProceeds, transferTaxRates } from "../src/valuemath.js";
 
 describe("dropImpact", () => {
   it("matches re-computing the weighted geometric mean without the comp", () => {
@@ -25,5 +25,31 @@ describe("dropImpact", () => {
 
   it("has nothing to say with fewer than two comps", () => {
     expect(dropImpact([{ sale_id: "a", included: true, weight: 1, price_per_bsf: 100 }])).toEqual({});
+  });
+});
+
+describe("netProceeds", () => {
+  it("uses the higher NYC and NYS rates on a sale of $2 million or more", () => {
+    const r = netProceeds(10_000_000, { commissionPct: 3, otherCosts: 50_000 });
+    expect(r.nycTax).toBeCloseTo(262_500, 6);
+    expect(r.nysTax).toBeCloseTo(65_000, 6);
+    expect(r.commission).toBeCloseTo(300_000, 6);
+    expect(r.net).toBeCloseTo(10_000_000 - 262_500 - 65_000 - 300_000 - 50_000, 6);
+    expect(r.netPct).toBeCloseTo(0.93225, 10);
+  });
+
+  it("switches rates at the $500,000 and $2 million lines", () => {
+    expect(transferTaxRates(500_000)).toEqual({ nyc: 0.01425, nys: 0.004 });
+    expect(transferTaxRates(500_001)).toEqual({ nyc: 0.02625, nys: 0.004 });
+    expect(transferTaxRates(1_999_999).nys).toBe(0.004);
+    expect(transferTaxRates(2_000_000).nys).toBe(0.0065);
+  });
+
+  it("treats blank or bad inputs as zero", () => {
+    const r = netProceeds("1000000", { commissionPct: "", otherCosts: "abc" });
+    expect(r.commission).toBe(0);
+    expect(r.other).toBe(0);
+    expect(r.net).toBeCloseTo(1_000_000 * (1 - 0.02625 - 0.004), 6);
+    expect(netProceeds(0).netPct).toBe(0);
   });
 });
