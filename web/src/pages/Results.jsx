@@ -8,7 +8,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import L from "leaflet";
 import { api, label, money, num } from "../api.js";
-import { dropImpact } from "../valuemath.js";
+import { dropImpact, netProceeds } from "../valuemath.js";
 import History from "./History.jsx";
 import Professionals from "./Professionals.jsx";
 
@@ -107,6 +107,47 @@ function LeaseRent({ total, start }) {
       <p className="small">Example: rent could start near <b>{rent ? `${money(rent)} a year` : "–"}</b> with these terms. Change them to match yours.</p>
       {box("years", "Lease length, years", 1)} {box("growth", "Yearly increase, %", 0.25)} {box("rate", "Discount rate, %", 0.25)}
     </div>
+  );
+}
+
+// What the seller keeps from a land sale after transfer taxes, commission and other costs (2026-12-16). The price starts at
+// the asking price if there is one, else our estimate; every input can be changed.
+const digits = (s) => Number(String(s).replace(/[^\d]/g, "")) || 0;
+const pct = (x, d = 3) => `${+(x * 100).toFixed(d)}%`;
+export function NetProceeds({ estimate, asking }) {
+  const [price, setPrice] = useState(String(Math.round(asking || estimate)));
+  const [commission, setCommission] = useState("3");
+  const [other, setOther] = useState("");
+  const r = netProceeds(digits(price), { commissionPct: commission, otherCosts: digits(other) });
+  const row = (text, v) => <tr><td>{text}</td><td className="num">{v ? `− ${money(v)}` : money(0)}</td></tr>;
+  return (
+    <section className="card netproceeds">
+      <h3>What you would keep from a land sale</h3>
+      <p className="muted small">The seller pays New York City and New York State transfer taxes on a sale. Change the price, commission or other costs to see
+        what you take home. {asking ? "The price starts at your asking price." : "The price starts at our estimate."}</p>
+      <div className="askcheck">
+        <label className="inline small">Sale price, $
+          <input aria-label="Sale price" inputMode="numeric" value={price ? digits(price).toLocaleString() : ""} onChange={(e) => setPrice(e.target.value)} /></label>
+        <label className="inline small">Broker commission, %
+          <input aria-label="Broker commission" type="number" min="0" max="10" step="0.25" value={commission} onChange={(e) => setCommission(e.target.value)} style={{ width: 80 }} /></label>
+        <label className="inline small">Legal and other costs, $
+          <input aria-label="Other costs" inputMode="numeric" placeholder="0" value={other ? digits(other).toLocaleString() : ""} onChange={(e) => setOther(e.target.value)} /></label>
+      </div>
+      {r.price > 0 && (
+        <table className="nettable small">
+          <tbody>
+            <tr><td>Sale price</td><td className="num">{money(r.price)}</td></tr>
+            {row(`NYC transfer tax (${pct(r.rates.nyc)})`, r.nycTax)}
+            {row(`NYS transfer tax (${pct(r.rates.nys)})`, r.nysTax)}
+            {row(`Broker commission (${pct(r.commission / r.price, 2)})`, r.commission)}
+            {row("Legal and other costs", r.other)}
+            <tr className="net"><td>You keep</td><td className="num" data-testid="net-proceeds">{money(r.net)} <span className="muted small">({Math.round(r.netPct * 100)}% of the price)</span></td></tr>
+          </tbody>
+        </table>
+      )}
+      <p className="muted small">An estimate, not tax advice. Rates are for a commercial or vacant-land sale: NYC 1.425% up to $500,000 and 2.625% above, NYS 0.4%, or
+        0.65% from $2 million. Mortgage payoff and capital gains tax are not included. Check with your attorney.</p>
+    </section>
   );
 }
 
@@ -320,6 +361,7 @@ export default function Results() {
       <Panel id="overview" tab={tab}>
         {isDev && <LandValue ppbsf={Number(e.fee_ppbsf)} fee={feeSib} bsf={Number(s.bsf)} comps={(v.comps || []).filter((c) => c.included).length} where={s.label} asking={asking} />}
         {hasOptions && <Options sibs={v.siblings} vid={vid} asking={asking} ppbsf={Number(e.fee_ppbsf)} />}
+        {isDev && Number(feeSib?.value) > 0 && <NetProceeds key={feeSib.id} estimate={Number(feeSib.value)} asking={Number(asking.fee) || 0} />}
         <section className="card result">
           <div className="value">{soft && Number(v.value) > 0 ? `About ${money(rough(v.value))}` : fmtUnit(v.value, unit)}{soft && Number(v.value) > 0 && <span className="starttag">{START}</span>}</div>
           {soft && Number(v.value) > 0 && <p className="small">{v.structure === "ground_lease"
