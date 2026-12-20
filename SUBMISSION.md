@@ -40,7 +40,7 @@ Air rights and ground leases are priced from 263 deeds read one by one (246 with
 
 - **Platform tier, $250 a month:** analytics and public-record lead lists.
 - **Data marketplace, $500 a month:** adds bidding on aggregated New York market data.
-- **No paid placement:** the brokers an owner sees are ranked only by their most comparable past sale. No payment changes who is shown or the order, and every broker gets the same profile and contact options. Fees are flat subscriptions, never a share of commissions or a payment per referral, which keeps the page neutral under the CFPB's 2023 RESPA section 8 advisory opinion and avoids New York's ban on sharing commissions with unlicensed parties (Real Property Law 442). No firm has paid yet.
+- **No paid placement:** the brokers an owner sees are ranked only by their most comparable past sale. No payment changes who is shown or the order, and every broker gets the same profile and contact options. Subscription fees are flat, never a payment per referral, which keeps the page neutral under the CFPB's 2023 RESPA section 8 advisory opinion. A 25% share of commissions starts only after we hire a licensed broker, as New York bans sharing commissions with unlicensed parties (Real Property Law 442). No firm has paid yet.
 
 ## Run it
 
