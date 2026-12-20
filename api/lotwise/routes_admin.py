@@ -361,32 +361,11 @@ def handoffs(limit: int = 100):
 
 @router.get("/broker-referrals")
 def broker_referrals():
-    """Every firm we can recommend: how often sellers saw it and opened its site, and what it bids for a paid slot."""
-    return db.all("""SELECT f.firm, f.deals, coalesce(r.shown, 0) shown, coalesce(r.clicks, 0) clicks, b1.monthly_bid::float8 bid1, b2.monthly_bid::float8 bid2
+    """Every firm we can recommend: how often sellers saw it and opened its site. The list sellers see is merit only, so there are no paid slots or bids here."""
+    return db.all("""SELECT f.firm, f.deals, coalesce(r.shown, 0) shown, coalesce(r.clicks, 0) clicks
                      FROM (SELECT broker_firm firm, count(*) deals FROM broker_deals WHERE usable AND broker_firm IS NOT NULL AND NOT coalesce((raw->>'firm_closed')::bool, false) GROUP BY 1) f
                      LEFT JOIN (SELECT firm, count(*) FILTER (WHERE event = 'shown') shown, count(*) FILTER (WHERE event = 'website') clicks FROM broker_referrals GROUP BY 1) r USING (firm)
-                     LEFT JOIN broker_bids b1 ON b1.firm = f.firm AND b1.grp = 1 AND b1.active AND NOT b1.demo LEFT JOIN broker_bids b2 ON b2.firm = f.firm AND b2.grp = 2 AND b2.active AND NOT b2.demo
-                     ORDER BY greatest(b1.monthly_bid, b2.monthly_bid) DESC NULLS LAST, 3 DESC, 2 DESC""")
-
-
-class BrokerBid(BaseModel):
-    firm: str
-    group: int
-    monthly_bid: float | None = None      # None withdraws the bid
-
-
-@router.put("/broker-bids")
-def set_broker_bid(body: BrokerBid):
-    """A firm's monthly bid for group 1 (a place among the three shown) or group 2 (the top spot among the three). Only firms in the first ten for a site can win there (engines/brokers.py)."""
-    from .engines import brokers as BR
-    if body.group not in BR.FLOOR:
-        raise HTTPException(400, "Group is 1 or 2")
-    if body.monthly_bid is not None and body.monthly_bid < BR.FLOOR[body.group]:
-        raise HTTPException(400, f"The lowest bid for group {body.group} is ${BR.FLOOR[body.group]} a month")
-    if not db.one("SELECT 1 x FROM broker_deals WHERE broker_firm = %s AND usable LIMIT 1", (body.firm,)):
-        raise HTTPException(400, "No site sales on record for this firm")
-    return db.run("""INSERT INTO broker_bids (firm, grp, monthly_bid, active) VALUES (%s, %s, coalesce(%s, 0), %s) ON CONFLICT (firm, grp, demo) DO UPDATE
-                     SET monthly_bid = excluded.monthly_bid, active = excluded.active, updated_at = now() RETURNING *""", (body.firm, body.group, body.monthly_bid, body.monthly_bid is not None))
+                     ORDER BY 3 DESC, 2 DESC""")
 
 
 class HandoffStatus(BaseModel):

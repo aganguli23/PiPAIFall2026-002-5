@@ -243,7 +243,7 @@ def _month(d) -> str:
 
 
 def broker_cards(s: dict, price: float | None, demo: bool = False) -> tuple[list[dict], list[dict]]:
-    """(three brokers to call, every bid and how it ended). The order is engines/brokers.py: merit first, then the paid slots, always marked. Each card says why this firm, with its most similar sale."""
+    """(three brokers to call, an empty list). The order is engines/brokers.py: merit only, no paid placement. Each card says why this firm, with its most similar sale."""
     boro = PL.BORO_NAME.get(str(s.get("bbl") or "")[:1])
     web, tel = BR.model()["websites"], BR.model().get("phones", {})
 
@@ -258,7 +258,7 @@ def broker_cards(s: dict, price: float | None, demo: bool = False) -> tuple[list
                 "firm_then": (r["raw"] or {}).get("firm_then"), "source_url": url, "source": r["source"], "distance_mi": round(f["km"] * 0.621, 2), "reason": ", ".join(fact)}
     if s.get("lat") is None:
         return [], []
-    top, offers = BR.place(BR.rank(s["lat"], s["lon"], boro, price, BR.deals(date.today(), s.get("bbl"))), BR.bids(demo), seed=f"{s.get('bbl') or ''}:{date.today():%Y-%m}")
+    top, offers = BR.place(BR.rank(s["lat"], s["lon"], boro, price, BR.deals(date.today(), s.get("bbl"))))           # merit only: no payment can change who is shown
     return [card(f) for f in top], offers
 
 
@@ -329,7 +329,7 @@ def professionals(vid: int, demo: bool = False, user: dict = Depends(auth.curren
     env = _rank_firms("environmental", list(dict.fromkeys(env_needs)), s)
     nearby = [{"project": r["project_name"], "program": r["program"], "phase": r["phase"], "distance_mi": round(r["km"] * 0.621, 2),
                "doc_url": r["doc_url"]} for r in near[:3]]
-    return {"brokers": brokers, "auction": {"bids": offers, "floor": BR.FLOOR, "slots": BR.SLOTS} if demo else None, "appraisers": appraisers, "environmental": env, "env_signals": signals, "oer_nearby": nearby,
+    return {"brokers": brokers, "auction": None, "appraisers": appraisers, "environmental": env, "env_signals": signals, "oer_nearby": nearby,
             "oer_nearby_count": len(near)}
 
 

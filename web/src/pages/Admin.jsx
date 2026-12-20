@@ -299,16 +299,10 @@ function Partners() {
     <>
       <section className="card">
         <h3>Broker referrals</h3>
-        <p className="muted small">What sellers saw on "Who to call" and which firm sites they opened, once per valuation. Monthly bids for the paid slots: group 1
-          is a place among the three shown (from $250), group 2 the top spot among them (from $500). Only the 10 best fits for a site can win there.</p>
+        <p className="muted small">What sellers saw on "Who to call" and which firm sites they opened, once per valuation. The list is merit only: no firm can pay to be shown or moved up.</p>
         <div className="picker table-wrap"><table>
-          <thead><tr><th>Firm</th><th>Site sales on record</th><th>Shown</th><th>Opened</th><th>Group 1 bid</th><th>Group 2 bid</th></tr></thead>
-          <tbody>{brokers.map((b) => <tr key={b.firm}><td>{b.firm}</td><td>{num(b.deals)}</td><td>{num(b.shown)}</td><td>{num(b.clicks)}</td>
-            {[1, 2].map((g) => <td key={g}><input inputMode="numeric" size="6" aria-label={`${b.firm} group ${g} monthly bid`} defaultValue={b[`bid${g}`] ?? ""} placeholder="none" onBlur={async (e) => {
-              const n = Number(e.target.value) || null;
-              if (n === (b[`bid${g}`] ?? null)) return;
-              try { await api.put("/admin/broker-bids", { firm: b.firm, group: g, monthly_bid: n }); load(); } catch (x) { alert(x.message); e.target.value = b[`bid${g}`] ?? ""; }
-            }} /></td>)}</tr>)}</tbody>
+          <thead><tr><th>Firm</th><th>Site sales on record</th><th>Shown</th><th>Opened</th></tr></thead>
+          <tbody>{brokers.map((b) => <tr key={b.firm}><td>{b.firm}</td><td>{num(b.deals)}</td><td>{num(b.shown)}</td><td>{num(b.clicks)}</td></tr>)}</tbody>
         </table></div>
       </section>
       <section className="card">

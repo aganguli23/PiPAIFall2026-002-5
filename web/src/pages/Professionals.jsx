@@ -29,9 +29,8 @@ const dial = (p) => `tel:+1${p.replace(/[^\d]/g, "")}`;
 function Broker({ b, n, onOpen }) {
   const first = b.phone ? "secondary" : "primary";
   return (
-    <li className={"broker" + (b.sponsored ? " sponsored" : "")}>
-      <div className="broker-head"><span className="broker-n">{n}</span><b>{b.broker_firm}</b>
-        {b.sponsored && <span className="starttag paid">{b.paid === "top" ? "Sponsored top spot" : "Sponsored"}</span>}</div>
+    <li className="broker">
+      <div className="broker-head"><span className="broker-n">{n}</span><b>{b.broker_firm}</b></div>
       <div className="broker-why">{b.why}.</div>
       <div className="muted small">Most like yours: {b.address}{b.neighborhood ? `, ${b.neighborhood}` : ""}, sold for {money(b.sale_price)}. {b.reason}.
         {b.named_brokers ? ` Brokers: ${b.named_brokers.split(/\s*;\s*/).slice(0, 3).join(", ")}.` : ""}
@@ -41,35 +40,6 @@ function Broker({ b, n, onOpen }) {
         {b.website && <a className={`${first} button`} href={b.website} target="_blank" rel="noreferrer" onClick={() => onOpen(b.broker_firm, "website")}>Website</a>}
       </div>
     </li>
-  );
-}
-
-const GROUP = {
-  1: ["Group 1: a place among the three", "The winner is the first considered for the three spots. Past sales fill the rest."],
-  2: ["Group 2: the top spot", "Only the three firms shown can win it. The winner goes first."],
-};
-
-// How the paid slots were filled. Only on the pitch demo, with made-up bids.
-function Auction({ a }) {
-  return (
-    <div className="auction">
-      <div className="pro-head"><b>How the paid spots were filled</b><span className="starttag paid">Demo bids, made up</span></div>
-      <p className="muted small">A firm has to fit the site first: only the 10 firms with the most comparable past sales can win. Then each spot is drawn by lottery: a firm's chance is its share of the bids in the draw, so a bigger bid raises the odds but never guarantees the spot. Bids are paid on top of the broker plan, which is $250 a month and later $500. No firm here has bid or paid.
-        {a.bids.some((b) => b.group === 1 && b.result === "won" && b.rank > 10) && " For this demo, the group 1 winner is treated as one of the 10."}</p>
-      <div className="auction-groups">
-        {[1, 2].map((g) => (
-          <div key={g}>
-            <b>{GROUP[g][0]}</b>
-            <div className="muted small">{GROUP[g][1]} Bids start at {money(a.floor[g])} a month.</div>
-            <table><tbody>
-              {a.bids.filter((b) => b.group === g).map((b) => (
-                <tr key={b.firm} className={b.result === "won" ? "won" : ""}><td>{b.firm}</td><td>{money(b.bid)}</td><td>{b.chance > 0 ? `${Math.round(b.chance * 100)}% chance` : ""}</td><td>{b.result === "won" ? "Drawn, won the spot" : b.result[0].toUpperCase() + b.result.slice(1)}</td></tr>
-              ))}
-            </tbody></table>
-          </div>
-        ))}
-      </div>
-    </div>
   );
 }
 
@@ -94,10 +64,8 @@ export default function Professionals({ vid, demo }) {
         {d.brokers.length === 0 ? <p className="muted small">No announced sales near this lot yet.</p> : (
           <ul className="broker-list">{d.brokers.map((b, i) => <Broker key={b.broker_firm} b={b} n={i + 1} onOpen={opened} />)}</ul>
         )}
-        {d.auction && <Auction a={d.auction} />}
-        <p className="muted small">Brokers are ranked by their single most comparable past sale: how close, how similar in price and how recent.
-          A firm can pay for a spot only if it is already among the 10 best fits for the site, and a paid spot is always marked Sponsored.
-          {d.auction ? " The bids on this page are a demo." : d.brokers.some((b) => b.sponsored) ? "" : " No broker on this page pays Lotwise."}</p>
+        <p className="muted small">Brokers are ranked only by their single most comparable past sale: how close, how similar in price and how recent.
+          No broker can pay to be shown or moved up, and every broker gets the same contact options.</p>
       </section>
 
       <section className="card">

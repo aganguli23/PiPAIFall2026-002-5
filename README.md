@@ -76,7 +76,10 @@ The results page card "Get a professional opinion" (`GET /api/valuations/{id}/pr
   1. **Merit.** Every firm is ranked by its single most comparable past sale. The weights on miles, price gap, years and borough come from a logistic regression on 48,657 pairs of past deals
      (`models/brokers/pairs.py`): what makes two sites likely to be sold by the same firm. Walk forward since 2017, the real broker is in the first three for 64.8% of 193 sales, against 62.7% for fixed weights
      (p 0.42). Deal counts are not used.
-  2. **Paid slots.** Only the first ten firms for a site can win. Group 1 (from $250 a month) is first considered for the three spots, group 2 (from $500) for the top spot among those three. One slot each, drawn by lottery: a firm's chance is its share of the bids in the draw (seeded by lot and month, so a seller sees the same firms all month). Bids are paid on top of the broker plan ($250 a month, $500 from month 13). Always marked Sponsored. Bids live in `broker_bids` and are set in Admin. `/lotwise/?demo=3009580002` (249 4th Avenue) values the demo lot and fills the slots with made-up bids, in that browser tab only.
+  2. **No paid placement (2026-12-20).** The list is merit only and cannot be bought: no bid, plan or payment changes which firms are shown or their order. Brokers pay flat subscriptions for tools
+     and data instead: $250 a month for the platform tier (analytics and public-record lead lists) or $500 a month for the data marketplace (bidding on aggregated New York market data). Every firm gets the
+     same profile and contact options. This keeps the page neutral under the CFPB's 2023 RESPA section 8 advisory opinion on comparison platforms and avoids sharing commissions with an unlicensed party
+     (NY Real Property Law 442). `/lotwise/?demo=3009580002` values the pitch demo lot at once.
   Data: `broker_deals`, built by
   `pipelines/broker_deals.py` from the seed CSV plus one search "channel" per source (NYREJ, Marcus & Millichap, JLL, Matthews,
   Avison Young, Ariel, TerraCRG, RIPCO pages are read where robots.txt allows; Traded.co, Connect CRE, citybiz and Commercial

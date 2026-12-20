@@ -8,7 +8,6 @@ Lotwise tells a New York property owner what a developer could pay for their lan
 |---|---|
 | 1. Live app | https://35.211.113.29/lotwise/ |
 | Demo lot, 249 4th Avenue, Brooklyn (address typed in, press Value my site) | https://35.211.113.29/lotwise/?address=249%204th%20Avenue%2C%20Brooklyn |
-| Same lot with made-up broker bids, to show the paid spots | https://35.211.113.29/lotwise/?demo=3009580002 |
 | Landing page | https://35.211.113.29/lotwise/welcome/ |
 | 2. Database | Read-only Postgres link, shared with the instructor directly. It is not written here because this repo is public |
 | 3. Model repo | https://github.com/aganguli23/lotwise-data-models |
@@ -39,8 +38,9 @@ Air rights and ground leases are priced from 263 deeds read one by one (246 with
 
 ## How brokers pay
 
-- **Broker plan:** $250 a month, $500 from month 13.
-- **Sponsored spots, on top of the plan:** a firm bids from $250 a month for one of the three spots on a lot, or from $500 for the top spot. Only the 10 firms whose past sales best fit the lot are in the draw. Each spot is drawn by lottery: a firm's chance is its share of the bids, so a bigger bid raises the odds but never guarantees the spot. A paid spot is always marked Sponsored. No real firm has bid yet. The demo link above uses made-up bids.
+- **Platform tier, $250 a month:** analytics and public-record lead lists.
+- **Data marketplace, $500 a month:** adds bidding on aggregated New York market data.
+- **No paid placement:** the brokers an owner sees are ranked only by their most comparable past sale. No payment changes who is shown or the order, and every broker gets the same profile and contact options. Fees are flat subscriptions, never a share of commissions or a payment per referral, which keeps the page neutral under the CFPB's 2023 RESPA section 8 advisory opinion and avoids New York's ban on sharing commissions with unlicensed parties (Real Property Law 442). No firm has paid yet.
 
 ## Run it
 

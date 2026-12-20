@@ -333,7 +333,6 @@ svg.hist .ask { stroke: var(--red); stroke-width: 1.5; stroke-dasharray: 6 4; }
 .broker-actions { display: flex; gap: 8px; margin-top: auto; padding-top: 4px; }
 .broker-actions .button { margin: 0; text-align: center; white-space: nowrap; }
 .broker-actions .call { flex: 1; }
-.broker.sponsored { border-style: dashed; }
 .starttag.paid { background: #fef3c7; color: #7a4b00; }
 .auction { margin: 18px 0 12px; padding: 14px 16px; border: 1px solid var(--line, #d9e1ea); border-radius: 10px; }
 .auction-groups { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 24px; margin-top: 10px; }

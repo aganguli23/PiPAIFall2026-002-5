@@ -126,32 +126,20 @@ def test_brokers_merit_first_then_paid_slots(c):
         lists.append(tuple(b["broker_firm"] for b in top))
     assert len(set(lists)) >= 4                                                                          # the list follows the site
     order = [{"firm": f"f{n}"} for n in range(1, 16)]
-    bid = lambda f, g, b, **k: {"firm": f, "grp": g, "bid": b, **k}  # noqa: E731
-    go = lambda *o, seed="x": [(f["firm"], f["paid"]) for f in BR.place(order, list(o), seed)[0]]  # noqa: E731
+    bid = lambda f, g, b: {"firm": f, "grp": g, "bid": b}  # noqa: E731
+    go = lambda *o: [(f["firm"], f["paid"]) for f in BR.place(order, list(o), "lot:2026-12")[0]]  # noqa: E731
     assert go() == [("f1", None), ("f2", None), ("f3", None)]
-    assert go(bid("f9", 1, 400)) == [("f1", None), ("f2", None), ("f9", "spot")]                      # the only firm in the draw always wins it, merit keeps the order
-    assert go(bid("f12", 1, 9000), bid("f7", 1, 300)) == [("f1", None), ("f2", None), ("f7", "spot")]    # outside the first ten money does not help
-    assert go(bid("f3", 2, 600), bid("f8", 2, 9000)) == [("f3", "top"), ("f1", None), ("f2", None)]      # the top spot is only for the three shown
-    assert go(bid("f9", 1, 400), bid("f9", 2, 700)) == [("f9", "top"), ("f1", None), ("f2", None)]       # both groups
-    assert go(bid("f7", 1, 100)) == [("f1", None), ("f2", None), ("f3", None)]                           # below the lowest bid
-    two = (bid("f7", 1, 300), bid("f9", 1, 600))
-    assert go(*two, seed="lot:2026-12") == go(*two, seed="lot:2026-12")                                  # the same lot and month always draw the same way
-    wins = sum(("f9", "spot") in go(*two, seed=str(k)) for k in range(3000)) / 3000
-    assert 0.62 < wins < 0.72                                                                            # a lottery: the bigger bid wins about 600 / 900 of the time, never always
-    bids_ = BR.place(order, list(two), "x")[1]
-    assert [b["chance"] for b in bids_] == [0.6667, 0.3333]
+    assert go(bid("f9", 1, 9000), bid("f12", 2, 9000)) == [("f1", None), ("f2", None), ("f3", None)]  # merit only: no payment can change who is shown or the order
+    assert BR.place(order, [bid("f9", 1, 9000)])[1] == []
 
 
-def test_demo_bids_only_on_request(c):
+def test_no_paid_placement(c):
     c.get("/lotwise/api/auth/me")
     ids = c.post("/lotwise/api/valuations/quick", json={"bbl": "1006990014"}).json()["valuation_ids"]
     real, demo = (c.get(f"/lotwise/api/valuations/{ids[0]}/professionals{q}").json() for q in ("", "?demo=true"))
-    assert real["auction"] is None and not any(b["sponsored"] for b in real["brokers"])
-    assert len(demo["auction"]["bids"]) == 6 and all("chance" in b for b in demo["auction"]["bids"])
-    for g in (1, 2):                                                                                     # the chances in each draw add up to 1
-        ch = [b["chance"] for b in demo["auction"]["bids"] if b["group"] == g and b["chance"] > 0]
-        assert not ch or abs(sum(ch) - 1) < 0.001
-
+    assert real["auction"] is None and demo["auction"] is None
+    assert not any(b["sponsored"] for b in real["brokers"] + demo["brokers"])
+    assert [b["broker_firm"] for b in real["brokers"]] == [b["broker_firm"] for b in demo["brokers"]]
 
 def test_other_firms_vary_by_lot_and_stay_put(c):
     from lotwise.routes_seller import _rank_firms

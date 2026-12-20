@@ -13,7 +13,7 @@ const digits = (s) => String(s || "").replace(/[^\d]/g, "");
 const commas = (s) => (digits(s) ? Number(digits(s)).toLocaleString() : "");
 
 // The pitch link: /lotwise/?address=<address> opens this form with the address typed in, and the visitor presses the button.
-// /lotwise/?demo=<BBL> values that lot at once and turns on the made-up broker bids for it, in this browser tab only.
+// /lotwise/?demo=<BBL> values that lot at once, for the pitch demo.
 const DEMO = digits(new URLSearchParams(location.search).get("demo"));
 const ADDRESS = (new URLSearchParams(location.search).get("address") || "").slice(0, 120);
 
